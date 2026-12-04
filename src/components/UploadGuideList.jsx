@@ -50,6 +50,11 @@ export default function UploadGuideList({ inputsStatus = null, compact = false }
                   <FileSpreadsheet className="h-3 w-3 shrink-0 text-slate-400" />
                   <span className="break-all">{item.pattern}</span>
                 </div>
+                {item.portalNav && (
+                  <div className="text-[11px] text-orange-800">
+                    Ambil di portal menu: <span className="font-semibold">{item.portalNav}</span>
+                  </div>
+                )}
                 <div className="text-[11px] text-slate-500">
                   {item.desc}{" "}
                   <span className="font-medium text-slate-700">(Menu: {item.menu})</span>

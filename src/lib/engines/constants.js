@@ -133,6 +133,7 @@ export const INPUT_UPLOAD_GUIDE = [
   {
     key: "kbli",
     label: "Daftar Cek KBLI",
+    portalNav: "02. KBLI",
     pattern: "<kode_wilayah>.xlsx",
     menu: "Cek KBLI",
     priority: "Utama",
@@ -141,22 +142,25 @@ export const INPUT_UPLOAD_GUIDE = [
   {
     key: "konfirmasi",
     label: "Template Konfirmasi Data",
+    portalNav: "06.Usulan Perbaikan",
     pattern: "<kode_wilayah>_Konfirmasi_Data.xlsx",
     menu: "Hasil & Export",
     priority: "Utama",
-    desc: "Template resmi 9 sheet PJK untuk menulis hasil perbaikan KBLI & NTB.",
+    desc: "Template resmi 9 sheet PJK (unduh dari menu 06.Usulan Perbaikan) untuk menulis hasil perbaikan KBLI & NTB.",
   },
   {
     key: "ntb",
     label: "Tabulasi NTB per KBLI",
+    portalNav: "04. NTB",
     pattern: "<kode_wilayah>_Tabulasi_KBLI_5_Digit_*.xlsx",
     menu: "Minus & Ekstrim",
     priority: "Utama",
-    desc: "Rekap nilai tambah (NTB) minus per KBLI untuk simulasi & request IPAS.",
+    desc: "Rekap nilai tambah (NTB) minus per KBLI untuk saran perbaikan & request IPAS.",
   },
   {
     key: "ekstrim",
     label: "Data Ekstrim",
+    portalNav: "03. Nilai Ekstrim",
     pattern: "Data_Ekstrim.xlsx",
     menu: "Minus & Ekstrim",
     priority: "Utama",
@@ -165,6 +169,7 @@ export const INPUT_UPLOAD_GUIDE = [
   {
     key: "ipas",
     label: "Permintaan Data (IPAS)",
+    portalNav: "07. Permintaan Eksplorasi IPAS",
     pattern: "Permintaan_Eksplorasi_data_IPAS.xlsx",
     menu: "Permintaan Data",
     priority: "Opsional",
@@ -173,6 +178,7 @@ export const INPUT_UPLOAD_GUIDE = [
   {
     key: "dashboard",
     label: "Monitoring Sebaran Usaha",
+    portalNav: "01. Tabel Dashboard Data Processing",
     pattern: "PUBLIKASI__1._Sebaran_Usaha_*.xlsx",
     menu: "Beranda",
     priority: "Opsional",
