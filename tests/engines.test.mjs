@@ -208,14 +208,25 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   assert.equal(dRes.row_3206.kode, "3206");
   assert.equal(dRes.row_3278_kota.kode, "3278");
 
-  // Round-trip KBLI export leading zero preservation
+  // Round-trip KBLI export leading zero preservation (full copy + filtered onlyReviewed)
   const firstRec = kRes.records[0];
-  const expK = await exportVerifiedKbliBuffer(kbliBuf, kRes.records, {
+  const sampleDec = {
     [firstRec.row_key]: { status_verifikasi: "Sudah Verifikasi (Usulan)", kategori_final: "A", kbli_final: "02402" },
-  });
+  };
+  const expK = await exportVerifiedKbliBuffer(kbliBuf, kRes.records, sampleDec);
   const wbKOut = new ExcelJS.Workbook();
   await wbKOut.xlsx.load(expK.buffer);
   assert.equal(wbKOut.getWorksheet("Sheet1").getCell(firstRec.excel_row, 28).value, "02402");
+
+  const expKFiltered = await exportVerifiedKbliBuffer(kbliBuf, kRes.records, sampleDec, { onlyReviewed: true });
+  assert.equal(expKFiltered.updated_count, 1);
+  assert.equal(expKFiltered.total_rows, 1);
+  const wbKFilt = new ExcelJS.Workbook();
+  await wbKFilt.xlsx.load(expKFiltered.buffer);
+  const wsFilt = wbKFilt.getWorksheet("Sheet1");
+  assert.equal(wsFilt.actualRowCount, 2);
+  assert.equal(wsFilt.getCell(1, 1).value, "Assignment ID");
+  assert.equal(wsFilt.getCell(2, 28).value, "02402");
 
   // Round-trip Konfirmasi Data export
   const expC = await exportKonfirmasiBuffer(

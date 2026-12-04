@@ -580,7 +580,7 @@ export function SessionProvider({ children }) {
   }, [buildExportPreview]);
 
   const triggerExport = useCallback(
-    async (kind) => {
+    async (kind, options = {}) => {
       if (simulationMode) {
         toast.info("Mode Simulasi: file tidak diunduh/ditulis. Menampilkan preview hasil.");
         openExportPreview();
@@ -596,13 +596,29 @@ export function SessionProvider({ children }) {
       try {
         const ts = new Date().toISOString().replace(/[:\-T]/g, "").slice(0, 14);
         if (kind === "kbli") {
-          const res = await exportVerifiedKbliBuffer(bufEntry.bytes, kbliData.records, kbliDecisions);
+          const onlyReviewed = options?.onlyReviewed !== false;
+          const reviewedCount = Object.keys(kbliDecisions).length;
+          if (onlyReviewed && reviewedCount === 0) {
+            toast.error(
+              "Belum ada hasil pemeriksaan KBLI (0 baris). Periksa di menu Cek KBLI lalu klik Terima atau Tetap dahulu."
+            );
+            return;
+          }
+          const res = await exportVerifiedKbliBuffer(bufEntry.bytes, kbliData.records, kbliDecisions, {
+            onlyReviewed,
+          });
           triggerBlobDownload(
             res.buffer,
-            `3206_verified_${ts}.xlsx`,
+            onlyReviewed
+              ? `3206_kbli_hasil_pemeriksaan_${ts}.xlsx`
+              : `3206_verified_lengkap_${ts}.xlsx`,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           );
-          toast.success(`File KBLI terverifikasi (${res.updated_count} baris) siap.`);
+          toast.success(
+            onlyReviewed
+              ? `File hasil pemeriksaan KBLI (${res.updated_count} baris terverifikasi) siap.`
+              : `Salinan lengkap file KBLI (${res.updated_count} dari ${res.total_rows} baris diperbarui) siap.`
+          );
         } else if (kind === "konfirmasi") {
           const res = await exportKonfirmasiBuffer(
             bufEntry.bytes,
