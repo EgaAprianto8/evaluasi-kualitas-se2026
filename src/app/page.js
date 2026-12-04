@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowRight, CheckCircle2, AlertTriangle, FileSpreadsheet, FolderSync, Upload } from "lucide-react";
 import { useSession } from "@/context/SessionContext";
-import { INPUT_SLOT_LABELS } from "@/lib/engines/constants";
+import { INPUT_SLOT_LABELS, INPUT_UPLOAD_GUIDE } from "@/lib/engines/constants";
 import { isFolderPickerSupported } from "@/lib/engines/folderSync";
 import { fmtRp } from "@/lib/formatters";
 import Badge from "@/components/Badge";
+import UploadGuideList from "@/components/UploadGuideList";
 
 export default function HomePage() {
   const {
@@ -27,7 +28,11 @@ export default function HomePage() {
   const tables = summary?.datasets?.dashboardTables || [];
   const isSim = summary?.simulation_mode !== false;
   const hasAnyFile = Object.values(summary?.inputs || {}).some((x) => x.exists);
-  const canPickFolder = isFolderPickerSupported();
+  const [canPickFolder, setCanPickFolder] = useState(false);
+
+  useEffect(() => {
+    setCanPickFolder(isFolderPickerSupported());
+  }, []);
 
   return (
     <div className="space-y-6">
@@ -62,31 +67,40 @@ export default function HomePage() {
 
       {/* Onboarding Upload Banner saat belum ada file Excel yang dimuat */}
       {!loading && !hasAnyFile && (
-        <div className="rounded-2xl border border-orange-200 bg-orange-50/60 p-6">
-          <h2 className="text-base font-bold text-slate-900">Muat Data Excel SE2026 dari Komputer Anda</h2>
-          <p className="mt-1 text-xs text-slate-600">
-            Pilih folder OneDrive yang sudah tersinkron di Windows, atau pilih langsung beberapa file `.xlsx` sekaligus. Sistem otomatis menyaring data sesuai wilayah kerja dan aman tidak mengirim file ke server.
-          </p>
-          <div className="mt-4 flex flex-wrap gap-2.5">
-            {canPickFolder && (
-              <button
-                type="button"
-                onClick={syncFromOneDriveFolder}
-                className="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-orange-700"
-              >
-                <FolderSync className="h-4 w-4" /> Pilih Folder OneDrive Lokal
-              </button>
-            )}
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50">
-              <Upload className="h-4 w-4" /> Pilih Banyak File Excel (.xlsx)
-              <input
-                type="file"
-                multiple
-                accept=".xlsx"
-                className="hidden"
-                onChange={(e) => loadMultipleFilesAuto(e.target.files)}
-              />
-            </label>
+        <div className="space-y-4 rounded-2xl border border-orange-200 bg-orange-50/60 p-6">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Muat Data Excel SE2026 dari Komputer Anda</h2>
+            <p className="mt-1 text-xs text-slate-600">
+              Pilih folder lokal tempat Anda menyimpan file unduhan, atau pilih langsung beberapa file <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">.xlsx</code> sekaligus. Sistem otomatis mengenali jenis file, menyaring data wilayah kerja Anda, dan memprosesnya langsung di browser.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2.5">
+              {canPickFolder && (
+                <button
+                  type="button"
+                  onClick={syncFromOneDriveFolder}
+                  className="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-orange-700"
+                >
+                  <FolderSync className="h-4 w-4" /> Pilih Folder OneDrive / Lokal
+                </button>
+              )}
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50">
+                <Upload className="h-4 w-4" /> Pilih Banyak File Excel (.xlsx)
+                <input
+                  type="file"
+                  multiple
+                  accept=".xlsx"
+                  className="hidden"
+                  onChange={(e) => loadMultipleFilesAuto(e.target.files)}
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="border-t border-orange-200/70 pt-4">
+            <h3 className="mb-2.5 text-xs font-bold uppercase tracking-wide text-orange-800">
+              Panduan File yang Perlu Diunggah (Urutan Utama → Opsional)
+            </h3>
+            <UploadGuideList inputsStatus={summary?.inputs} />
           </div>
         </div>
       )}
@@ -268,31 +282,36 @@ export default function HomePage() {
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-              {Object.entries(summary.inputs).map(([key, info]) => (
-                <div
-                  key={key}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="font-medium text-slate-800">{INPUT_SLOT_LABELS[key] || key}</div>
-                    <div className="truncate text-slate-400">{info.name}</div>
+              {Object.entries(summary.inputs).map(([key, info]) => {
+                const guideItem = INPUT_UPLOAD_GUIDE.find((g) => g.key === key);
+                return (
+                  <div
+                    key={key}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-800">{INPUT_SLOT_LABELS[key] || key}</div>
+                      <div className="truncate font-mono text-[11px] text-slate-400">
+                        {info.exists ? info.name : `Contoh: ${guideItem?.pattern || "-"}`}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Badge tone={info.exists ? "emerald" : "slate"}>
+                        {info.exists ? "Siap" : "Belum diisi"}
+                      </Badge>
+                      <label className="cursor-pointer rounded-lg border border-slate-200 px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50">
+                        Pilih File
+                        <input
+                          type="file"
+                          accept=".xlsx"
+                          className="hidden"
+                          onChange={(e) => loadSingleSlotFile(key, e.target.files?.[0])}
+                        />
+                      </label>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Badge tone={info.exists ? "emerald" : "slate"}>
-                      {info.exists ? "Siap" : "Belum diisi"}
-                    </Badge>
-                    <label className="cursor-pointer rounded-lg border border-slate-200 px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50">
-                      Pilih File
-                      <input
-                        type="file"
-                        accept=".xlsx"
-                        className="hidden"
-                        onChange={(e) => loadSingleSlotFile(key, e.target.files?.[0])}
-                      />
-                    </label>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

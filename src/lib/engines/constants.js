@@ -118,6 +118,8 @@ export const STD_VARS = {
   },
 };
 
+export const SE2026_SOURCE_URL = "https://s.bps.go.id/32_KualitasSE2026";
+
 export const INPUT_SLOT_LABELS = {
   kbli: "Daftar Cek KBLI (.xlsx)",
   ntb: "Tabulasi NTB per KBLI",
@@ -126,6 +128,57 @@ export const INPUT_SLOT_LABELS = {
   ipas: "Permintaan Data (IPAS)",
   dashboard: "Monitoring Sebaran Usaha",
 };
+
+export const INPUT_UPLOAD_GUIDE = [
+  {
+    key: "kbli",
+    label: "Daftar Cek KBLI",
+    pattern: "<kode_wilayah>.xlsx",
+    menu: "Cek KBLI",
+    priority: "Utama",
+    desc: "Daftar usaha untuk pengecekan dan perbaikan kode KBLI 2025.",
+  },
+  {
+    key: "konfirmasi",
+    label: "Template Konfirmasi Data",
+    pattern: "<kode_wilayah>_Konfirmasi_Data.xlsx",
+    menu: "Hasil & Export",
+    priority: "Utama",
+    desc: "Template resmi 9 sheet PJK untuk menulis hasil perbaikan KBLI & NTB.",
+  },
+  {
+    key: "ntb",
+    label: "Tabulasi NTB per KBLI",
+    pattern: "<kode_wilayah>_Tabulasi_KBLI_5_Digit_*.xlsx",
+    menu: "Minus & Ekstrim",
+    priority: "Utama",
+    desc: "Rekap nilai tambah (NTB) minus per KBLI untuk simulasi & request IPAS.",
+  },
+  {
+    key: "ekstrim",
+    label: "Data Ekstrim",
+    pattern: "Data_Ekstrim.xlsx",
+    menu: "Minus & Ekstrim",
+    priority: "Utama",
+    desc: "Daftar usaha berangka ekstrim se-provinsi (otomatis disaring per wilayah).",
+  },
+  {
+    key: "ipas",
+    label: "Permintaan Data (IPAS)",
+    pattern: "Permintaan_Eksplorasi_data_IPAS.xlsx",
+    menu: "Permintaan Data",
+    priority: "Opsional",
+    desc: "Formulir pengajuan tarik daftar usaha ke Tim Provinsi jika NTB butuh rincian mikro.",
+  },
+  {
+    key: "dashboard",
+    label: "Monitoring Sebaran Usaha",
+    pattern: "PUBLIKASI__1._Sebaran_Usaha_*.xlsx",
+    menu: "Beranda",
+    priority: "Opsional",
+    desc: "Tabel publikasi sebaran badan usaha antar wilayah pada halaman Beranda.",
+  },
+];
 
 export function detectInputKindByFilename(filename) {
   const f = String(filename || "").toLowerCase();

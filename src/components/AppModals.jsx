@@ -5,6 +5,7 @@ import { Download, Upload, RotateCcw, CheckCircle2, AlertCircle } from "lucide-r
 import { toast } from "sonner";
 import Modal from "@/components/Modal";
 import Badge from "@/components/Badge";
+import UploadGuideList from "@/components/UploadGuideList";
 import { useSession } from "@/context/SessionContext";
 
 export function PreviewModal() {
@@ -267,34 +268,35 @@ export function CheckpointModal() {
 }
 
 export function GuideModal() {
-  const { guideOpen, setGuideOpen } = useSession();
+  const { guideOpen, setGuideOpen, summary } = useSession();
 
   return (
     <Modal
       open={guideOpen}
       onClose={() => setGuideOpen(false)}
       title="Panduan Singkat Penggunaan"
-      subtitle="Alur kerja pemeriksaan kualitas data Sensus Ekonomi 2026."
-      maxWidth="max-w-xl"
+      subtitle="Daftar file upload & alur kerja pemeriksaan kualitas data Sensus Ekonomi 2026."
+      maxWidth="max-w-2xl"
     >
       <div className="space-y-4 text-sm text-slate-700">
-        <div className="space-y-2">
-          <div className="rounded-xl border border-slate-200 p-3">
-            <div className="font-semibold text-slate-900">0. Muat Folder OneDrive atau File Excel</div>
-            <p className="mt-0.5 text-xs text-slate-600">
-              Pilih folder OneDrive lokal atau unggah file `.xlsx` di Beranda. File diproses langsung di browser Anda, otomatis disaring untuk wilayah kerja, dan tidak dikirim ke server publik.
-            </p>
+        <div className="space-y-2 rounded-xl border border-orange-200/70 bg-orange-50/40 p-3.5">
+          <div className="text-xs font-bold uppercase tracking-wide text-orange-800">
+            Daftar File dari Peningkatan Kualitas Data SE2026
           </div>
+          <UploadGuideList inputsStatus={summary?.inputs} compact />
+        </div>
+
+        <div className="space-y-2">
           <div className="rounded-xl border border-slate-200 p-3">
             <div className="font-semibold text-slate-900">1. Cek KBLI</div>
             <p className="mt-0.5 text-xs text-slate-600">
-              Cocokkan kode KBLI dengan kegiatan &amp; produk usaha. Anda bisa terima saran atau cari KBLI 2025 yang paling sesuai.
+              Cocokkan kode KBLI dengan kegiatan &amp; produk usaha. Terima saran atau cari kode KBLI 2025 yang tepat (default remark <span className="font-mono font-semibold">#DC_01</span>).
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 p-3">
             <div className="font-semibold text-slate-900">2. Minus &amp; Data Ekstrim</div>
             <p className="mt-0.5 text-xs text-slate-600">
-              Tandai KBLI dengan nilai tambah (NTB) minus untuk dimintakan rinciannya ke Provinsi, lalu cek usaha dengan angka ekstrim.
+              Simulasi kewajaran NTB atau ajukan daftar rincian ke Provinsi via Permintaan IPAS, lalu cek usaha angka ekstrim &amp; file balasan IPAS (default remark <span className="font-mono font-semibold">#DC_04</span>).
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 p-3">
