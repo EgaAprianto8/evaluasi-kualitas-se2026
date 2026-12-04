@@ -103,6 +103,21 @@ export async function parseNtbWorkbook(arrayBuffer) {
 
     const routing = routeKbliToPjkSheet(kat, kbli);
     summary.total_kbli += 1;
+    const suggestion = kbli
+      ? simulateHealthyFix({
+          kategori: kat,
+          kbli_akhir: kbli,
+          total_tk_jk: totTk,
+          pendapatan_utama_tahun: pendUtama,
+          pendapatan_lain_tahun: pendLain,
+          biaya_upah_tahun: gaji,
+          biaya_produksi_tahun: prod,
+          biaya_pembelian_tahun: beli,
+          biaya_operasional_tahun: ops,
+          biaya_non_operasional_tahun: nonOps,
+          total_aset_tahun: totAset,
+        })
+      : null;
 
     items.push({
       kbli,
@@ -125,6 +140,7 @@ export async function parseNtbWorkbook(arrayBuffer) {
       total_tk: totTk,
       ntb_per_tk: totTk > 0 ? Math.round((ntb / totTk) * 100) / 100 : 0,
       flags,
+      suggestion,
       suggested_pjk_sheet: routing.sheet,
       ipas_rule:
         `level_2_full_code = '${SATKER_CODE}' and kbli_akhir = '${kbli}'` +
@@ -570,6 +586,21 @@ export function simulateHealthyFix(payload) {
   return simulated;
 }
 
+export function getChangedSuggestionVars(orig = {}, sim = {}) {
+  const mapping = [
+    ["pendapatan_utama", "pendapatan_utama_tahun"],
+    ["biaya_pembelian", "biaya_pembelian_tahun"],
+    ["biaya_produksi", "biaya_produksi_tahun"],
+    ["biaya_operasional", "biaya_operasional_tahun"],
+    ["upah", "biaya_upah_tahun"],
+    ["total_aset", "total_aset_tahun"],
+  ];
+  const changed = mapping
+    .filter(([, field]) => Math.round(Number(orig[field] || 0)) !== Math.round(Number(sim[field] || 0)))
+    .map(([vk]) => vk);
+  return changed.length > 0 ? changed : ["pendapatan_utama"];
+}
+
 export async function parseEkstrimWorkbook(arrayBuffer, satkerFilter = SATKER_CODE) {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(arrayBuffer);
@@ -645,6 +676,7 @@ export async function parseEkstrimWorkbook(arrayBuffer, satkerFilter = SATKER_CO
       total_aset_tahun: parseNum(getCol("total_aset_tahun")),
     };
     rec.audit = auditBusinessMetrics(rec);
+    rec.suggestion = simulateHealthyFix(rec);
     const routing = routeKbliToPjkSheet(kat, kbli);
     rec.suggested_pjk_sheet = routing.sheet;
     rec.routing_warning = routing.warning;

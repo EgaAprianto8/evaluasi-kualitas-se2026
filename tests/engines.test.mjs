@@ -7,7 +7,12 @@ import ExcelJS from "exceljs";
 import { normalizeKbli, routeKbliToPjkSheet } from "../src/lib/engines/common.js";
 import { inferPreferredCategory, searchMasterKbli } from "../src/lib/engines/kbliMaster.js";
 import { parseKbliWorkbook, exportVerifiedKbliBuffer } from "../src/lib/engines/kbliEngine.js";
-import { parseNtbWorkbook, parseEkstrimWorkbook, simulateHealthyFix } from "../src/lib/engines/ntbEkstrimEngine.js";
+import {
+  getChangedSuggestionVars,
+  parseNtbWorkbook,
+  parseEkstrimWorkbook,
+  simulateHealthyFix,
+} from "../src/lib/engines/ntbEkstrimEngine.js";
 import { parseIpasWorkbook, exportIpasBuffer } from "../src/lib/engines/ipasEngine.js";
 import { parseDashboardWorkbook } from "../src/lib/engines/dashboardEngine.js";
 import { parseKonfirmasiWorkbook, exportKonfirmasiBuffer } from "../src/lib/engines/konfirmasiEngine.js";
@@ -139,24 +144,13 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   assert.ok(rsud && rsud.nama_usaha.includes("RUMAH SAKIT UMUM DAERAH") && rsud.ub_umkm === "UB");
 
   for (const r of eRes.records) {
-    const sim = simulateHealthyFix(r);
-    assert.equal(sim.audit.issues.length, 0, `Data Ekstrim ${r.nama_usaha} should simulate cleanly`);
+    assert.ok(r.suggestion && r.suggestion.audit.issues.length === 0, `Auto suggestion on ${r.nama_usaha}`);
   }
+  const bengkelVars = getChangedSuggestionVars(bengkel, bengkel.suggestion);
+  assert.ok(bengkelVars.includes("biaya_pembelian") && bengkelVars.includes("biaya_produksi") && bengkelVars.includes("total_aset"));
+  assert.ok(k46323.suggestion && k46323.suggestion.audit.issues.length === 0);
   for (const r of nRes.items.filter((x) => x.kbli)) {
-    const sim = simulateHealthyFix({
-      kategori: r.kategori,
-      kbli_akhir: r.kbli,
-      total_tk_jk: r.total_tk,
-      pendapatan_utama_tahun: r.pendapatan_utama,
-      pendapatan_lain_tahun: r.pendapatan_lain,
-      biaya_upah_tahun: r.gaji,
-      biaya_produksi_tahun: r.biaya_produksi,
-      biaya_pembelian_tahun: r.biaya_pembelian,
-      biaya_operasional_tahun: r.operasional,
-      biaya_non_operasional_tahun: r.non_operasional,
-      total_aset_tahun: r.total_aset,
-    });
-    assert.equal(sim.audit.issues.length, 0, `NTB ${r.kbli} should simulate cleanly`);
+    assert.ok(r.suggestion && r.suggestion.audit.issues.length === 0, `Auto suggestion NTB ${r.kbli} should simulate cleanly`);
   }
 
   const konfBuf = fs.readFileSync(path.join(INPUT_DIR, "3206_Konfirmasi_Data.xlsx"));

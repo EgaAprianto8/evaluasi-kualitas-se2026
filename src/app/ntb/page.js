@@ -1,36 +1,127 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Calculator, Plus, Search, Sparkles, CheckCircle2, Upload } from "lucide-react";
+import { Check, CheckCircle2, Edit3, Plus, Search, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
 import { fmtCompactRp, fmtPct, fmtRp, NTB_FLAG_LABEL } from "@/lib/formatters";
+import { getChangedSuggestionVars } from "@/lib/engines/ntbEkstrimEngine";
 import Badge from "@/components/Badge";
 import Modal from "@/components/Modal";
 
-function RatioPill({ label, valuePct, minPct, maxPct, ok, neutralLabel = "" }) {
-  const pillClass = neutralLabel
-    ? "bg-slate-100 text-slate-600"
-    : ok
-      ? "bg-emerald-50 text-emerald-700"
-      : "bg-amber-50 text-amber-800";
-  const pillText = neutralLabel || (ok ? "Sesuai" : "Di luar acuan");
+function RatioPill({ label, valuePct, minPct, maxPct, ok, specialNote = "" }) {
   return (
     <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] text-slate-500">{label}</span>
-        <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${pillClass}`}>{pillText}</span>
+        <span
+          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+            ok ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"
+          }`}
+        >
+          {specialNote || (ok ? "Sesuai" : "Di luar acuan")}
+        </span>
       </div>
       <div className="mt-0.5 font-mono text-sm font-bold text-slate-900">{valuePct}</div>
       <div className="text-[11px] text-slate-400">
-        {neutralLabel ? `Acuan umum: ${minPct} – ${maxPct}` : `Acuan: ${minPct === maxPct ? minPct : `${minPct} – ${maxPct}`}`}
+        {specialNote
+          ? `Acuan umum: ${minPct} – ${maxPct}`
+          : `Acuan: ${minPct === maxPct ? minPct : `${minPct} – ${maxPct}`}`}
       </div>
     </div>
   );
 }
 
+function RatioSummaryGrid({ audit, upahVal = 0 }) {
+  if (!audit) return null;
+  const isMbg = Boolean(audit.is_mbg);
+  const isSpecial = Boolean(audit.is_special);
+  const ntbOk =
+    audit.ratio_ntb >= (audit.ref_min || 0) - 0.05 && audit.ratio_ntb <= (audit.ref_max || 0) + 0.05;
+  const asetOk = audit.ratio_aset >= 0.2 && audit.ratio_aset <= 0.4;
+  const upahOk = audit.ratio_upah >= 0.4 && audit.ratio_upah <= 0.6;
+  const mbgOk = audit.ratio_mbg >= 1.15 && audit.ratio_mbg <= 1.2;
+
+  if (isMbg) {
+    return (
+      <div className="space-y-2 border-t border-emerald-200/70 pt-3">
+        <div className="font-semibold text-slate-800">
+          Persentase Rasio Hasil vs Aturan Khusus MBG / SPPG (KBLI 56290)
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <RatioPill
+            label="Pendapatan / Total Biaya (Syarat Resmi 56290)"
+            valuePct={fmtPct(audit.ratio_mbg)}
+            minPct="115,0%"
+            maxPct="120,0%"
+            ok={mbgOk}
+          />
+        </div>
+        <p className="text-[11px] text-slate-600">
+          Khusus KBLI <span className="font-mono font-semibold">56290</span>, evaluasi resmi hanya mensyaratkan perbandingan{" "}
+          <b>Pendapatan / Total Biaya (115%–120%)</b> dengan rincian biaya dan aset tetap dipertahankan asli.{" "}
+          <span className="text-slate-500">
+            (Info angka saat ini: NTB/Output {fmtPct(audit.ratio_ntb)} · Output/Aset {fmtPct(audit.ratio_aset)}).
+          </span>
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2 border-t border-emerald-200/70 pt-3">
+      <div className="font-semibold text-slate-800">
+        Persentase Rasio Hasil vs Syarat Sektor ({audit.ref_label || "-"})
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <RatioPill
+          label="NTB / Output"
+          valuePct={fmtPct(audit.ratio_ntb)}
+          minPct={fmtPct(Math.max(0, (audit.ref_min || 0) - 0.05))}
+          maxPct={fmtPct((audit.ref_max || 0) + 0.05)}
+          ok={isSpecial || ntbOk}
+          specialNote={isSpecial && !ntbOk ? "Sesuai (Pengecualian Sektor)" : ""}
+        />
+        {audit.ratio_cogs > 0 && (
+          <RatioPill
+            label="Pembelian / Omzet (COGS)"
+            valuePct={fmtPct(audit.ratio_cogs)}
+            minPct="55,0%"
+            maxPct="90,0%"
+            ok={audit.ratio_cogs >= 0.55 && audit.ratio_cogs <= 0.9}
+          />
+        )}
+        <RatioPill
+          label="Output / Total Aset"
+          valuePct={fmtPct(audit.ratio_aset)}
+          minPct="20,0%"
+          maxPct="40,0%"
+          ok={isSpecial || asetOk}
+          specialNote={isSpecial && !asetOk ? "Sesuai (Pengecualian Sektor)" : ""}
+        />
+        {upahVal > 0 && (
+          <RatioPill
+            label="Upah / NTB"
+            valuePct={fmtPct(audit.ratio_upah)}
+            minPct="40,0%"
+            maxPct="60,0%"
+            ok={isSpecial || upahOk}
+            specialNote={isSpecial && !upahOk ? "Sesuai (Pengecualian Sektor)" : ""}
+          />
+        )}
+      </div>
+      {isSpecial && (
+        <p className="text-[11px] text-slate-600">
+          Catatan Sektor Khusus (<span className="font-mono font-semibold">N, S, L, T, J, H</span> / sub <span className="font-mono font-semibold">C16</span>):
+          nilai aset &amp; upah asli tetap dipertahankan selama usaha tidak mengalami NTB negatif/rugi.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function NtbEkstrimPage() {
-  const { summary, addIpasDraft, runEkstrimSimulation, upsertKonfirmasiDraft, appendMicrodataFile } =
+  const { summary, addIpasDraft, runEkstrimSimulation, upsertKonfirmasiDraftsBatch, appendMicrodataFile } =
     useSession();
   const [subTab, setSubTab] = useState("ntb");
 
@@ -39,7 +130,6 @@ export default function NtbEkstrimPage() {
 
   const [activeRec, setActiveRec] = useState(null);
   const [form, setForm] = useState(null);
-  const [simResult, setSimResult] = useState(null);
   const [sendVars, setSendVars] = useState(["pendapatan_utama", "biaya_pembelian", "total_aset"]);
   const [remarkCode, setRemarkCode] = useState("#DC_04");
   const [alasan, setAlasan] = useState("Penyesuaian kewajaran data usaha");
@@ -63,6 +153,12 @@ export default function NtbEkstrimPage() {
     });
   }, [allNtbItems, ntbQ, onlyMinus]);
 
+  // Hasil saran otomatis dihitung real-time setiap form terbuka atau angka diubah (tanpa klik tombol Hitung lagi)
+  const simResult = useMemo(
+    () => (form ? runEkstrimSimulation(form) : null),
+    [form, runEkstrimSimulation]
+  );
+
   const handleRequestIpas = async (it) => {
     try {
       await addIpasDraft({
@@ -78,11 +174,15 @@ export default function NtbEkstrimPage() {
     }
   };
 
-  const openCalculatorFromBusiness = (rec) => {
+  const openDetailFromBusiness = (rec) => {
+    const autoSug = rec.suggestion || runEkstrimSimulation(rec);
+    const defaultVars = getChangedSuggestionVars(rec, autoSug);
     setActiveRec({ ...rec, _is_aggregate: false });
-    setSimResult(null);
+    setSendVars(defaultVars);
     setRemarkCode("#DC_04");
-    setAlasan("Penyesuaian kewajaran data usaha");
+    setAlasan(
+      autoSug?.notes?.[0] || "Penyesuaian kewajaran data usaha"
+    );
     setForm({
       kategori: rec.kategori || "G",
       kbli_akhir: rec.kbli_akhir || "",
@@ -98,7 +198,21 @@ export default function NtbEkstrimPage() {
     });
   };
 
-  const openCalculatorFromNtb = (it) => {
+  const openDetailFromNtb = (it) => {
+    const payload = {
+      kategori: it.kategori || "G",
+      kbli_akhir: it.kbli || "",
+      total_tk_jk: Number(it.total_tk || 1),
+      pendapatan_utama_tahun: Number(it.pendapatan_utama || 0),
+      pendapatan_lain_tahun: Number(it.pendapatan_lain || 0),
+      biaya_upah_tahun: Number(it.gaji || 0),
+      biaya_produksi_tahun: Number(it.biaya_produksi || 0),
+      biaya_pembelian_tahun: Number(it.biaya_pembelian || 0),
+      biaya_operasional_tahun: Number(it.operasional || 0),
+      biaya_non_operasional_tahun: Number(it.non_operasional || 0),
+      total_aset_tahun: Number(it.total_aset || 0),
+    };
+    const autoSug = it.suggestion || runEkstrimSimulation(payload);
     setActiveRec({
       _is_aggregate: true,
       row_key: `ntb_${it.kbli}`,
@@ -111,76 +225,70 @@ export default function NtbEkstrimPage() {
       kbli_akhir: it.kbli || "",
       suggested_pjk_sheet: it.suggested_pjk_sheet || "",
     });
-    setSimResult(null);
+    setSendVars(getChangedSuggestionVars(payload, autoSug));
     setRemarkCode("#DC_04");
     setAlasan(`Usulan kewajaran agregat KBLI ${it.kbli}`);
-    setForm({
-      kategori: it.kategori || "G",
-      kbli_akhir: it.kbli || "",
-      total_tk_jk: Number(it.total_tk || 1),
-      pendapatan_utama_tahun: Number(it.pendapatan_utama || 0),
-      pendapatan_lain_tahun: Number(it.pendapatan_lain || 0),
-      biaya_upah_tahun: Number(it.gaji || 0),
-      biaya_produksi_tahun: Number(it.biaya_produksi || 0),
-      biaya_pembelian_tahun: Number(it.biaya_pembelian || 0),
-      biaya_operasional_tahun: Number(it.operasional || 0),
-      biaya_non_operasional_tahun: Number(it.non_operasional || 0),
-      total_aset_tahun: Number(it.total_aset || 0),
-    });
+    setForm(payload);
   };
 
-  const handleSimulate = () => {
-    if (!form) return;
-    const res = runEkstrimSimulation(form);
-    setSimResult(res);
-    toast.success("Perhitungan angka & persentase rasio selesai.");
-  };
-
-  const handleSaveToKonfirmasi = async () => {
-    if (!activeRec || !simResult) return;
-    const ubUmkm = activeRec.ub_umkm || "UMKM";
+  const saveSuggestionToDraft = async (targetRec, sim, varKeys, remark, reasonText) => {
+    const ubUmkm = targetRec.ub_umkm || "UMKM";
     const varMap = summary?.constants?.std_vars?.[ubUmkm] || {};
     const valueLookup = {
-      pendapatan_utama: simResult.pendapatan_utama_tahun,
-      total_pendapatan: simResult.total_pendapatan_tahun,
-      biaya_produksi: simResult.biaya_produksi_tahun,
-      biaya_pembelian: simResult.biaya_pembelian_tahun,
-      biaya_operasional: simResult.biaya_operasional_tahun,
-      upah: simResult.biaya_upah_tahun,
-      total_pengeluaran: simResult.total_pengeluaran_tahun,
-      total_aset: simResult.total_aset_tahun,
+      pendapatan_utama: sim.pendapatan_utama_tahun,
+      total_pendapatan: sim.total_pendapatan_tahun,
+      biaya_produksi: sim.biaya_produksi_tahun,
+      biaya_pembelian: sim.biaya_pembelian_tahun,
+      biaya_operasional: sim.biaya_operasional_tahun,
+      upah: sim.biaya_upah_tahun,
+      total_pengeluaran: sim.total_pengeluaran_tahun,
+      total_aset: sim.total_aset_tahun,
     };
 
     try {
-      let saved = 0;
-      for (const vk of sendVars) {
+      const batch = [];
+      for (const vk of varKeys) {
         const stdName = varMap[vk];
         if (!stdName) continue;
-        await upsertKonfirmasiDraft({
-          id: `eks_${activeRec.row_key}_${vk}`,
-          source: activeRec._is_aggregate ? "ntb" : "ekstrim",
-          source_key: activeRec.row_key,
-          id_assignment: activeRec.assignment_id || "",
-          index_1: activeRec.index1 || "",
-          code_identity: activeRec.code_identity || "",
-          nama_usaha: activeRec.nama_usaha,
+        batch.push({
+          id: `eks_${targetRec.row_key}_${vk}`,
+          source: targetRec._is_aggregate ? "ntb" : "ekstrim",
+          source_key: targetRec.row_key,
+          id_assignment: targetRec.assignment_id || "",
+          index_1: targetRec.index1 || "",
+          code_identity: targetRec.code_identity || "",
+          nama_usaha: targetRec.nama_usaha,
           ub_umkm: ubUmkm,
           variabel: stdName,
-          deskripsi: `${remarkCode}: ${alasan}`.trim(),
+          deskripsi: `${remark}: ${reasonText}`.trim(),
           nilai_usulan: valueLookup[vk] ?? 0,
           tindak_lanjut: "Belum",
-          keterangan: alasan,
-          kategori: activeRec.kategori,
-          kbli: activeRec.kbli_akhir,
-          target_sheet: activeRec.suggested_pjk_sheet || "",
+          keterangan: reasonText,
+          kategori: targetRec.kategori,
+          kbli: targetRec.kbli_akhir,
+          target_sheet: targetRec.suggested_pjk_sheet || "",
         });
-        saved += 1;
       }
-      toast.success(`${saved} rincian usulan dimasukkan ke draft Hasil & Export.`);
-      setActiveRec(null);
+      if (batch.length > 0) await upsertKonfirmasiDraftsBatch(batch);
+      toast.success(`${batch.length} rincian usulan dimasukkan ke draft Hasil & Export.`);
+      return true;
     } catch (err) {
       toast.error(err.message);
+      return false;
     }
+  };
+
+  const handleSaveModal = async () => {
+    if (!activeRec || !simResult) return;
+    const ok = await saveSuggestionToDraft(activeRec, simResult, sendVars, remarkCode, alasan);
+    if (ok) setActiveRec(null);
+  };
+
+  const handleDirectAccept = async (rec) => {
+    const sug = rec.suggestion || runEkstrimSimulation(rec);
+    const changed = getChangedSuggestionVars(rec, sug);
+    const reasonText = sug?.notes?.[0] || "Penyesuaian kewajaran data usaha";
+    await saveSuggestionToDraft(rec, sug, changed, "#DC_04", reasonText);
   };
 
   const toggleVar = (vk) => {
@@ -188,7 +296,6 @@ export default function NtbEkstrimPage() {
   };
 
   const audit = simResult?.audit;
-  const kat = simResult?.kategori || form?.kategori || "G";
 
   return (
     <div className="space-y-5">
@@ -196,7 +303,7 @@ export default function NtbEkstrimPage() {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Nilai Minus &amp; Data Ekstrim</h1>
           <p className="mt-0.5 text-sm text-slate-500">
-            Cek kode KBLI bernilai tambah minus serta {eksItems.length} usaha berangka janggal.
+            Saran angka usulan otomatis tersedia untuk setiap KBLI NTB minus maupun {eksItems.length} data ekstrim/IPAS.
           </p>
         </div>
 
@@ -252,8 +359,8 @@ export default function NtbEkstrimPage() {
                   <tr>
                     <th className="px-4 py-3 font-semibold">KBLI &amp; Kegiatan</th>
                     <th className="px-4 py-3 font-semibold">Usaha</th>
-                    <th className="px-4 py-3 font-semibold">Pendapatan</th>
-                    <th className="px-4 py-3 font-semibold">Nilai Tambah (NTB)</th>
+                    <th className="px-4 py-3 font-semibold">Kondisi Awal</th>
+                    <th className="px-4 py-3 font-semibold">Saran Utama (Otomatis)</th>
                     <th className="px-4 py-3 font-semibold">Catatan</th>
                     <th className="px-4 py-3 text-right font-semibold">Aksi</th>
                   </tr>
@@ -266,53 +373,83 @@ export default function NtbEkstrimPage() {
                       </td>
                     </tr>
                   ) : (
-                    ntbItems.slice(0, 120).map((it) => (
-                      <tr key={it.kbli} className="hover:bg-slate-50/70">
-                        <td className="max-w-xs px-4 py-3 align-top">
-                          <div className="font-mono font-semibold text-slate-900">
-                            {it.kategori || "-"} {it.kbli}
-                          </div>
-                          <div className="mt-0.5 line-clamp-2 text-slate-500">{it.judul || "-"}</div>
-                        </td>
-                        <td className="px-4 py-3 align-top font-mono text-slate-700">{it.n_usaha}</td>
-                        <td className="px-4 py-3 align-top font-mono text-slate-700">
-                          {fmtCompactRp(it.total_pendapatan)}
-                        </td>
-                        <td className="px-4 py-3 align-top font-mono font-semibold text-rose-600">
-                          {fmtCompactRp(it.ntb)}
-                        </td>
-                        <td className="px-4 py-3 align-top">
-                          <div className="flex flex-wrap gap-1">
-                            {(it.flags || []).slice(0, 2).map((f) => {
-                              const info = NTB_FLAG_LABEL[f] || { text: "Perlu Dicek", tone: "slate" };
-                              return (
-                                <Badge key={f} tone={info.tone}>
-                                  {info.text}
-                                </Badge>
-                              );
-                            })}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 align-top text-right">
-                          <div className="inline-flex flex-wrap justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openCalculatorFromNtb(it)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-orange-600 px-2.5 py-1.5 font-medium text-white hover:bg-orange-700"
-                            >
-                              <Calculator className="h-3 w-3" /> Simulasi
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRequestIpas(it)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
-                            >
-                              <Plus className="h-3 w-3" /> Minta Daftar (IPAS)
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
+                    ntbItems.slice(0, 120).map((it) => {
+                      const sug = it.suggestion;
+                      const sugAudit = sug?.audit;
+                      return (
+                        <tr key={it.kbli} className="hover:bg-slate-50/70">
+                          <td className="max-w-xs px-4 py-3 align-top">
+                            <div className="font-mono font-semibold text-slate-900">
+                              {it.kategori || "-"} {it.kbli}
+                            </div>
+                            <div className="mt-0.5 line-clamp-2 text-slate-500">{it.judul || "-"}</div>
+                          </td>
+                          <td className="px-4 py-3 align-top font-mono text-slate-700">{it.n_usaha}</td>
+                          <td className="px-4 py-3 align-top">
+                            <div className="font-mono font-semibold text-rose-600">
+                              NTB {fmtCompactRp(it.ntb)}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-500">
+                              Pendapatan: {fmtCompactRp(it.total_pendapatan)}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 align-top">
+                            {sug ? (
+                              <div className="space-y-1">
+                                <div className="font-mono font-semibold text-emerald-700">
+                                  NTB {fmtCompactRp(sugAudit?.ntb_fasih)}
+                                </div>
+                                <div className="text-[11px] text-slate-600">
+                                  Omzet: {fmtCompactRp(sug.pendapatan_utama_tahun)}
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  {sugAudit?.is_mbg ? (
+                                    <Badge tone="emerald">MBG {fmtPct(sugAudit.ratio_mbg)} · Sesuai</Badge>
+                                  ) : (
+                                    <Badge tone={sugAudit?.issues?.length === 0 ? "emerald" : "amber"}>
+                                      NTB {fmtPct(sugAudit?.ratio_ntb)}
+                                      {sug.kategori === "G" ? ` · COGS ${fmtPct(sugAudit?.ratio_cogs)}` : ""}
+                                    </Badge>
+                                  )}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 align-top">
+                            <div className="flex flex-wrap gap-1">
+                              {(it.flags || []).slice(0, 2).map((f) => {
+                                const info = NTB_FLAG_LABEL[f] || { text: "Perlu Dicek", tone: "slate" };
+                                return (
+                                  <Badge key={f} tone={info.tone}>
+                                    {info.text}
+                                  </Badge>
+                                );
+                              })}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 align-top text-right">
+                            <div className="inline-flex flex-wrap justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openDetailFromNtb(it)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-orange-600 px-2.5 py-1.5 font-medium text-white hover:bg-orange-700"
+                              >
+                                <Edit3 className="h-3 w-3" /> Detail Saran
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRequestIpas(it)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                <Plus className="h-3 w-3" /> Minta Daftar (IPAS)
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -323,7 +460,7 @@ export default function NtbEkstrimPage() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs">
             <span className="text-slate-600">
-              Data Ekstrim sudah berisi rincian individu usaha. Anda juga bisa menambah file Excel hasil tarikan IPAS dari Provinsi:
+              Setiap usaha otomatis dihitung saran angka wajar &amp; rasionya. Anda juga dapat menambah file Excel hasil tarikan IPAS dari Provinsi:
             </span>
             <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50">
               <Upload className="h-3.5 w-3.5" /> Tambah File Hasil IPAS (.xlsx)
@@ -346,75 +483,143 @@ export default function NtbEkstrimPage() {
                 Belum ada data Ekstrim atau hasil tarikan IPAS. Muat file di menu Beranda atau tombol di atas.
               </div>
             ) : (
-              eksItems.map((rec) => (
-                <div key={rec.row_key} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-base font-bold text-slate-900">{rec.nama_usaha}</h2>
-                        <Badge tone="slate">
-                          {rec.kategori} {rec.kbli_akhir} · {rec.ub_umkm}
-                        </Badge>
-                        {rec.from_ipas && <Badge tone="indigo">Dari File IPAS</Badge>}
-                        {rec.already_in_konfirmasi_excel && (
-                          <Badge tone="emerald">
-                            <CheckCircle2 className="h-3 w-3" /> Sudah di File Konfirmasi
+              eksItems.map((rec) => {
+                const sug = rec.suggestion || runEkstrimSimulation(rec);
+                const sugAudit = sug?.audit;
+                return (
+                  <div key={rec.row_key} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-base font-bold text-slate-900">{rec.nama_usaha}</h2>
+                          <Badge tone="slate">
+                            {rec.kategori} {rec.kbli_akhir} · {rec.ub_umkm}
                           </Badge>
-                        )}
-                        {rec.in_konfirmasi_drafts && <Badge tone="blue">Ada di Draft</Badge>}
+                          {rec.from_ipas && <Badge tone="indigo">Dari File IPAS</Badge>}
+                          {rec.already_in_konfirmasi_excel && (
+                            <Badge tone="emerald">
+                              <CheckCircle2 className="h-3 w-3" /> Sudah di File Konfirmasi
+                            </Badge>
+                          )}
+                          {rec.in_konfirmasi_drafts && <Badge tone="blue">Ada di Draft</Badge>}
+                        </div>
+                        <p className="mt-1 text-xs text-slate-500">
+                          Sheet Tujuan: {rec.suggested_pjk_sheet} · Pekerja: {fmtRp(rec.total_tk_jk)} orang
+                        </p>
                       </div>
-                      <p className="mt-1 text-xs text-slate-500">
-                        Sheet Tujuan: {rec.suggested_pjk_sheet} · Pekerja: {fmtRp(rec.total_tk_jk)} orang
-                      </p>
+
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleDirectAccept(rec)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700"
+                        >
+                          <Check className="h-3.5 w-3.5" /> Terima Saran (#DC_04)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openDetailFromBusiness(rec)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" /> Detail / Ubah
+                        </button>
+                      </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => openCalculatorFromBusiness(rec)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700"
-                    >
-                      <Calculator className="h-3.5 w-3.5" /> Hitung Angka Usulan
-                    </button>
+                    <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3.5 text-xs sm:grid-cols-4">
+                      <div>
+                        <div className="text-slate-400">Pendapatan Awal</div>
+                        <div className="mt-0.5 font-mono font-semibold text-slate-800">
+                          Rp {fmtRp(rec.total_pendapatan_tahun)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-slate-400">Pengeluaran Awal</div>
+                        <div className="mt-0.5 font-mono font-semibold text-slate-800">
+                          Rp {fmtRp(rec.total_pengeluaran_tahun)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-slate-400">Total Aset Awal</div>
+                        <div className="mt-0.5 font-mono font-semibold text-slate-800">
+                          Rp {fmtRp(rec.total_aset_tahun)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-slate-400">NTB Awal</div>
+                        <div className="mt-0.5 font-mono font-semibold text-slate-800">
+                          Rp {fmtRp(rec.audit?.ntb_fasih)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {rec.audit?.issues?.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {rec.audit.issues.map((iss, idx) => (
+                          <Badge key={idx} tone="amber">
+                            {iss}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Saran Utama Otomatis langsung di kartu */}
+                    <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-emerald-800">Saran Utama Usulan (#DC_04)</span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {sugAudit?.is_mbg ? (
+                            <Badge tone="emerald">Pendapatan/Biaya {fmtPct(sugAudit.ratio_mbg)} · Sesuai</Badge>
+                          ) : (
+                            <>
+                              <Badge tone="emerald">NTB/Output {fmtPct(sugAudit?.ratio_ntb)} · Sesuai</Badge>
+                              {rec.kategori === "G" && (
+                                <Badge tone="emerald">COGS {fmtPct(sugAudit?.ratio_cogs)} · Sesuai</Badge>
+                              )}
+                              <Badge tone="emerald">Output/Aset {fmtPct(sugAudit?.ratio_aset)} · Sesuai</Badge>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                        <div>
+                          <div className="text-slate-500">Saran Pendapatan</div>
+                          <div className="font-mono font-bold text-slate-900">
+                            Rp {fmtRp(sug.pendapatan_utama_tahun)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500">Saran Total Biaya</div>
+                          <div className="font-mono font-bold text-slate-900">
+                            Rp {fmtRp(sug.total_pengeluaran_tahun)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500">Perkiraan NTB</div>
+                          <div className="font-mono font-bold text-emerald-700">
+                            Rp {fmtRp(sugAudit?.ntb_fasih)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500">Saran Total Aset</div>
+                          <div className="font-mono font-bold text-slate-900">
+                            Rp {fmtRp(sug.total_aset_tahun)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {sug.notes?.length > 0 && (
+                        <ul className="list-disc space-y-0.5 pl-4 text-slate-600">
+                          {sug.notes.map((n, idx) => (
+                            <li key={idx}>{n}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
                   </div>
-
-                  <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3.5 text-xs sm:grid-cols-4">
-                    <div>
-                      <div className="text-slate-400">Total Pendapatan</div>
-                      <div className="mt-0.5 font-mono font-semibold text-slate-800">
-                        Rp {fmtRp(rec.total_pendapatan_tahun)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-slate-400">Total Pengeluaran</div>
-                      <div className="mt-0.5 font-mono font-semibold text-slate-800">
-                        Rp {fmtRp(rec.total_pengeluaran_tahun)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-slate-400">Total Aset</div>
-                      <div className="mt-0.5 font-mono font-semibold text-slate-800">
-                        Rp {fmtRp(rec.total_aset_tahun)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-slate-400">Jumlah Pekerja</div>
-                      <div className="mt-0.5 font-mono font-semibold text-slate-800">
-                        {fmtRp(rec.total_tk_jk)} orang
-                      </div>
-                    </div>
-                  </div>
-
-                  {rec.audit?.issues?.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {rec.audit.issues.map((iss, idx) => (
-                        <Badge key={idx} tone="amber">
-                          {iss}
-                        </Badge>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -423,8 +628,8 @@ export default function NtbEkstrimPage() {
       <Modal
         open={Boolean(activeRec && form)}
         onClose={() => setActiveRec(null)}
-        title={`Kalkulator Usulan — ${activeRec?.nama_usaha || ""}`}
-        subtitle={`Kategori ${form?.kategori || "-"} · Simulasi perhitungan & pengecekan persentase rasio kewajaran.`}
+        title={`Detail Saran Usulan — ${activeRec?.nama_usaha || ""}`}
+        subtitle={`Kategori ${form?.kategori || "-"} · Angka saran & persentase rasio otomatis diperbarui saat Anda mengubah nilai.`}
         maxWidth="max-w-3xl"
       >
         {form && (
@@ -462,27 +667,17 @@ export default function NtbEkstrimPage() {
               ))}
             </div>
 
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleSimulate}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-4 py-2 font-semibold text-white hover:bg-orange-700"
-              >
-                <Sparkles className="h-3.5 w-3.5" /> Hitung Angka Wajar
-              </button>
-            </div>
-
             {simResult && (
               <div className="space-y-4 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div>
-                    <div className="text-slate-500">Pendapatan Utama</div>
+                    <div className="text-slate-500">Saran Pendapatan</div>
                     <div className="font-mono font-bold text-slate-900">
                       Rp {fmtRp(simResult.pendapatan_utama_tahun)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-slate-500">Total Biaya</div>
+                    <div className="text-slate-500">Saran Total Biaya</div>
                     <div className="font-mono font-bold text-slate-900">
                       Rp {fmtRp(simResult.total_pengeluaran_tahun)}
                     </div>
@@ -494,90 +689,14 @@ export default function NtbEkstrimPage() {
                     </div>
                   </div>
                   <div>
-                    <div className="text-slate-500">Total Aset</div>
+                    <div className="text-slate-500">Saran Total Aset</div>
                     <div className="font-mono font-bold text-slate-900">
                       Rp {fmtRp(simResult.total_aset_tahun)}
                     </div>
                   </div>
                 </div>
 
-                {/* Indikator Persentase (%) vs Syarat Kategori */}
-                {audit && (
-                  <div className="space-y-2 border-t border-emerald-200/70 pt-3">
-                    <div className="font-semibold text-slate-800">
-                      Persentase Rasio Hasil vs Syarat Kategori {kat} ({audit.ref_label || "-"})
-                    </div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      {audit.is_mbg && (
-                        <RatioPill
-                          label="Pendapatan / Total Biaya (MBG 56290)"
-                          valuePct={fmtPct(audit.ratio_mbg)}
-                          minPct="115,0%"
-                          maxPct="120,0%"
-                          ok={audit.ratio_mbg >= 1.15 && audit.ratio_mbg <= 1.2}
-                        />
-                      )}
-                      <RatioPill
-                        label={`NTB / Output (Kat. ${kat})`}
-                        valuePct={fmtPct(audit.ratio_ntb)}
-                        minPct={fmtPct(Math.max(0, (audit.ref_min || 0) - 0.05))}
-                        maxPct={fmtPct((audit.ref_max || 0) + 0.05)}
-                        ok={
-                          audit.ratio_ntb >= (audit.ref_min || 0) - 0.05 &&
-                          audit.ratio_ntb <= (audit.ref_max || 0) + 0.05
-                        }
-                        neutralLabel={
-                          audit.is_mbg
-                            ? "Non-Acuan MBG"
-                            : audit.is_special &&
-                                (audit.ratio_ntb < (audit.ref_min || 0) - 0.05 ||
-                                  audit.ratio_ntb > (audit.ref_max || 0) + 0.05)
-                              ? "Khusus (Dipertahankan)"
-                              : ""
-                        }
-                      />
-                      {kat === "G" && (
-                        <RatioPill
-                          label="Pembelian / Omzet (COGS)"
-                          valuePct={fmtPct(audit.ratio_cogs)}
-                          minPct="55,0%"
-                          maxPct="90,0%"
-                          ok={audit.ratio_cogs >= 0.55 && audit.ratio_cogs <= 0.9}
-                        />
-                      )}
-                      <RatioPill
-                        label="Output / Total Aset"
-                        valuePct={fmtPct(audit.ratio_aset)}
-                        minPct="20,0%"
-                        maxPct="40,0%"
-                        ok={audit.ratio_aset >= 0.2 && audit.ratio_aset <= 0.4}
-                        neutralLabel={
-                          audit.is_mbg
-                            ? "Non-Acuan MBG"
-                            : audit.is_special && (audit.ratio_aset < 0.2 || audit.ratio_aset > 0.4)
-                              ? "Khusus (Dipertahankan)"
-                              : ""
-                        }
-                      />
-                      {simResult.biaya_upah_tahun > 0 && (
-                        <RatioPill
-                          label="Upah / NTB"
-                          valuePct={fmtPct(audit.ratio_upah)}
-                          minPct="40,0%"
-                          maxPct="60,0%"
-                          ok={audit.ratio_upah >= 0.4 && audit.ratio_upah <= 0.6}
-                          neutralLabel={
-                            audit.is_mbg
-                              ? "Non-Acuan MBG"
-                              : audit.is_special && (audit.ratio_upah < 0.4 || audit.ratio_upah > 0.6)
-                                ? "Khusus (Dipertahankan)"
-                                : ""
-                          }
-                        />
-                      )}
-                    </div>
-                  </div>
-                )}
+                <RatioSummaryGrid audit={audit} upahVal={simResult.biaya_upah_tahun} />
 
                 {simResult.notes?.length > 0 && (
                   <ul className="list-disc space-y-0.5 pl-4 text-slate-600">
@@ -635,8 +754,8 @@ export default function NtbEkstrimPage() {
                   <div className="flex justify-end">
                     <button
                       type="button"
-                      onClick={handleSaveToKonfirmasi}
-                      className="rounded-xl bg-emerald-700 px-4 py-2 font-semibold text-white hover:bg-emerald-800"
+                      onClick={handleSaveModal}
+                      className="rounded-xl bg-orange-600 px-4 py-2 font-semibold text-white hover:bg-orange-700"
                     >
                       Masukkan ke Draft Konfirmasi
                     </button>

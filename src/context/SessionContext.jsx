@@ -427,27 +427,39 @@ export function SessionProvider({ children }) {
     ]
   );
 
-  const upsertKonfirmasiDraft = useCallback(
-    async (item) => {
-      const id = item.id || `manual_${makeId()}`;
-      const routed = routeKbliToPjkSheet(normalizeCategory(item.kategori), normalizeKbli(item.kbli));
-      const clean = {
-        ...item,
-        id,
-        kab_kota: item.kab_kota || SATKER_NAME,
-        target_sheet: item.target_sheet || routed.sheet,
-        tindak_lanjut: item.tindak_lanjut || "Belum",
-      };
-      const idx = konfirmasiDrafts.findIndex((d) => d.id === id);
-      const nextKonf =
-        idx >= 0
-          ? konfirmasiDrafts.map((d, i) => (i === idx ? clean : d))
-          : [...konfirmasiDrafts, clean];
+  const upsertKonfirmasiDraftsBatch = useCallback(
+    async (items) => {
+      const list = Array.isArray(items) ? items : [items];
+      const normalized = list.map((item) => {
+        const id = item.id || `manual_${makeId()}`;
+        const routed = routeKbliToPjkSheet(normalizeCategory(item.kategori), normalizeKbli(item.kbli));
+        return {
+          ...item,
+          id,
+          kab_kota: item.kab_kota || SATKER_NAME,
+          target_sheet: item.target_sheet || routed.sheet,
+          tindak_lanjut: item.tindak_lanjut || "Belum",
+        };
+      });
+      const nextKonf = [...konfirmasiDrafts];
+      for (const clean of normalized) {
+        const idx = nextKonf.findIndex((d) => d.id === clean.id);
+        if (idx >= 0) nextKonf[idx] = clean;
+        else nextKonf.push(clean);
+      }
       setKonfirmasiDrafts(nextKonf);
       await persistIfReal(kbliDecisions, ekstrimDecisions, nextKonf, ipasDrafts);
-      return clean;
+      return normalized;
     },
     [konfirmasiDrafts, kbliDecisions, ekstrimDecisions, ipasDrafts, persistIfReal]
+  );
+
+  const upsertKonfirmasiDraft = useCallback(
+    async (item) => {
+      const [clean] = await upsertKonfirmasiDraftsBatch([item]);
+      return clean;
+    },
+    [upsertKonfirmasiDraftsBatch]
   );
 
   const deleteKonfirmasiDraft = useCallback(
@@ -844,6 +856,7 @@ export function SessionProvider({ children }) {
         batchApproveKbli,
         runEkstrimSimulation: simulateHealthyFix,
         upsertKonfirmasiDraft,
+        upsertKonfirmasiDraftsBatch,
         deleteKonfirmasiDraft,
         addIpasDraft,
         deleteIpasDraft,
