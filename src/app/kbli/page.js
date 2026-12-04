@@ -131,6 +131,13 @@ export default function KbliPage() {
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
+            onClick={() => handleBatch("AUTO_KEEP", "Sesuai Asal (Tetap)")}
+            className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+          >
+            Setujui Sesuai Asal (Tetap)
+          </button>
+          <button
+            type="button"
             onClick={() => handleBatch("RULE_KEYWORD", "Cocok Kata Kunci")}
             className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
@@ -184,6 +191,7 @@ export default function KbliPage() {
           className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none"
         >
           <option value="">Semua Tingkat Saran</option>
+          <option value="AUTO_KEEP">Sesuai Asal (Tetap)</option>
           <option value="RULE_KEYWORD">Cocok Kata Kunci</option>
           <option value="HIGH_SUGGEST">Saran Kuat</option>
           <option value="SUGGEST_13B">Sesuai Kategori</option>
@@ -285,20 +293,32 @@ export default function KbliPage() {
                       <td className="px-4 py-3 align-top">
                         {r.rec_kbli ? (
                           <>
-                            <div className="font-mono font-semibold text-orange-700">
+                            <div
+                              className={`font-mono font-semibold ${
+                                r.rec_kbli === r.kbli_asal ? "text-emerald-700" : "text-orange-700"
+                              }`}
+                            >
+                              {r.rec_kbli === r.kbli_asal ? "Tetap: " : ""}
                               {r.rec_kategori} {r.rec_kbli}
                             </div>
                             <div className="mt-0.5 max-w-[230px] line-clamp-2 text-slate-700">
                               {r.rec_judul || "-"}
                             </div>
                             {r.rec_reason && r.rec_reason !== r.rec_judul && (
-                              <div className="mt-0.5 max-w-[230px] line-clamp-1 text-[11px] text-slate-400" title={r.rec_reason}>
+                              <div className="mt-0.5 max-w-[230px] line-clamp-2 text-[11px] text-slate-400" title={r.rec_reason}>
                                 {r.rec_reason}
                               </div>
                             )}
                           </>
                         ) : (
-                          <span className="text-slate-400">Belum ada saran</span>
+                          <div>
+                            <span className="font-medium text-slate-500">Perlu cek manual</span>
+                            {r.rec_reason && (
+                              <div className="mt-0.5 max-w-[230px] line-clamp-2 text-[11px] text-slate-400" title={r.rec_reason}>
+                                {r.rec_reason}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </td>
 
@@ -327,17 +347,18 @@ export default function KbliPage() {
                           {r.rec_kbli && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                const keepAsal = r.rec_kbli === r.kbli_asal && r.rec_kategori === r.kategori_asal;
                                 handleSaveDecision(
                                   r,
                                   r.rec_kbli,
                                   r.rec_kategori,
-                                  "Sudah Verifikasi (Usulan)",
-                                  "#DC_01",
-                                  r.rec_reason || "Mengikuti saran",
-                                  true
-                                )
-                              }
+                                  keepAsal ? "Sudah Verifikasi (Tetap)" : "Sudah Verifikasi (Usulan)",
+                                  keepAsal ? "#DC_00" : "#DC_01",
+                                  r.rec_reason || (keepAsal ? "Sesuai kondisi lapangan" : "Mengikuti saran"),
+                                  !keepAsal
+                                );
+                              }}
                               className="inline-flex items-center gap-1 rounded-lg bg-orange-600 px-2.5 py-1.5 font-medium text-white hover:bg-orange-700"
                             >
                               <Check className="h-3 w-3" /> Terima

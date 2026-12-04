@@ -15,7 +15,8 @@ const KEYWORD_KBLI_HINTS = [
   [["PANGKAS RAMBUT", "BARBER", "SALON KECANTIKAN", "POTONG RAMBUT"], "96210", "Pangkas Rambut & Salon"],
   [["LAUNDRY", "LONDRY", "CUCI SETRIKA", "BINATU"], "96200", "Penatu / Binatu"],
   [["VOUCHER WIFI", "RT RW NET", "JUAL WIFI", "INTERNET WIFI"], "61209", "Penjualan Kembali Telekomunikasi"],
-  [["PENDIDIKAN AGAMA", "MADRASAH DINIYAH", "TPQ", "TPA", "PENGAJIAN", "PESANTREN NONFORMAL"], "85542", "Pendidikan Keagamaan Nonformal"],
+  [["PENDIDIKAN AGAMA", "MADRASAH DINIYAH", "MADRASAH DINIAH", "TPQ", "TPA", "PENGAJIAN", "PESANTREN NONFORMAL"], "85542", "Pendidikan Keagamaan Nonformal"],
+  [["PENDIDIKAN USIA DINI", "PAUD", "TAMAN KANAK"], "85102", "Pendidikan Taman Kanak-Kanak / PAUD Swasta"],
   [["WAJIT", "WAJIK", "KUE BASAH", "SERABI", "SURABI", "JAJANAN PASAR", "MARTABAK"], "10792", "Industri Kue Basah", "47242", "Perdagangan Eceran Roti, Kue Kering & Kue Basah"],
   [["ODADING"], "47242", "Perdagangan Eceran Roti & Kue", "10710", "Industri Produk Bakeri"],
   [["ISI ULANG OKSIGEN", "PENJUALAN OKSIGEN"], "47779", "Perdagangan Eceran Bahan Kimia & Gas Non-LPG", "20112", "Industri Gas Industri"],
@@ -155,6 +156,14 @@ const FIELD_SYNONYMS = {
   nikahan: ["acara", "pesta", "boga"],
   koki: ["makanan", "boga"],
   memasak: ["makanan", "boga"],
+  dini: ["taman", "kanak", "prasekolah", "anak", "usia"],
+  paud: ["taman", "kanak", "prasekolah", "anak", "usia"],
+  tk: ["taman", "kanak", "prasekolah"],
+  usia: ["anak", "prasekolah", "taman", "kanak"],
+  anak: ["kanak", "taman", "prasekolah", "pendidikan"],
+  madrasah: ["islam", "keagamaan", "pendidikan", "dasar", "menengah"],
+  koprasi: ["eceran", "perdagangan", "konsumen"],
+  koperasi: ["eceran", "perdagangan", "konsumen"],
   sablon: ["pencetakan", "kain", "plastik", "tekstil"],
   hantaran: ["pengepakan", "desain", "pengemasan"],
   parsel: ["pengepakan", "makanan", "pengemasan"],
@@ -476,7 +485,7 @@ export function searchMasterKbli(query = "", kategori = "", limit = 25, allowedC
  */
 export function searchMasterKbliMulti(
   fields = {},
-  { allowedCats = null, extraCodes = [], rankPriors = null, candidateCodesOnly = false, limit = 10 } = {}
+  { allowedCats = null, extraCodes = [], rankPriors = null, extraBonuses = null, candidateCodesOnly = false, limit = 10 } = {}
 ) {
   const index = ensureIndex();
   const { items, byCode } = index;
@@ -517,6 +526,8 @@ export function searchMasterKbliMulti(
   const hasKegTopic = kegGroups.some((g) => !GENERIC_ACTION_TERMS.has(g.primary));
   const hasProdTopic = prodGroups.some((g) => !GENERIC_ACTION_TERMS.has(g.primary));
   const priorMap = rankPriors instanceof Map ? rankPriors : new Map();
+  const bonusMap = extraBonuses instanceof Map ? extraBonuses : new Map();
+  const hasFarmCue = /\b(tanam|tanaman|budidaya|budi daya|kebun|sawah|ternak|memelihara|pembibitan|panen|padi|ikan|tambak|petani)\b/.test(fullLow);
 
   const scored = [];
   for (const idx of candIdxs) {
@@ -562,7 +573,16 @@ export function searchMasterKbliMulti(
       totalScore += 135;
     }
     if (hasTrade && !hasMake && it.kategori === "C" && (!allowedSet || allowedSet.has("G"))) {
-      totalScore -= 170;
+      totalScore -= 220;
+    }
+    if (hasTrade && !hasMake && !hasFarmCue && it.kategori === "A" && (!allowedSet || allowedSet.has("G"))) {
+      totalScore -= 260;
+    }
+    if (hasTrade && !hasMake && it.kategori === "L" && (!allowedSet || allowedSet.has("G"))) {
+      totalScore -= 260;
+    }
+    if (hasTrade && !hasMake && it.kategori === "L" && !/\b(bank|kredit|pinjaman|asuransi|gadai|saham|kripto|bulion|pembiayaan)\b/.test(fullLow)) {
+      totalScore -= 300;
     }
     if (hasMake && !hasTrade && (it.kategori === "I" || it.kategori === "G") && (!allowedSet || allowedSet.has("C"))) {
       totalScore -= 150;
@@ -586,7 +606,18 @@ export function searchMasterKbliMulti(
       totalScore -= 95;
     }
 
-    totalScore += prior;
+    const asalBonus =
+      totalTopicHits >= 1 && !it._judulLow.includes("ytdl") && !/^96900|47192|47799|85699|74999$/.test(it.kode)
+        ? bonusMap.get(it.kode) || 0
+        : 0;
+    if (
+      !inSaranList &&
+      (it._judulLow.includes("ytdl") || it.kode.startsWith("91")) &&
+      !/\b(museum|cagar|budaya|purbakala|warisan|arsip|perpustakaan)\b/.test(fullLow)
+    ) {
+      totalScore -= 300;
+    }
+    totalScore += prior + asalBonus;
 
     if (totalTopicHits === 0 && prior === 0 && totalScore <= 0) continue;
 

@@ -128,18 +128,23 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   const kbliBuf = fs.readFileSync(path.join(INPUT_DIR, "3206.xlsx"));
   const kRes = await parseKbliWorkbook(kbliBuf);
   assert.equal(kRes.summary.total, 4893);
-  assert.equal(kRes.records.filter((r) => !r.rec_kbli).length, 0);
   const withRec = kRes.records.find((r) => r.rec_kbli);
   assert.ok(withRec && withRec.rec_judul && !withRec.rec_judul.includes("Perlu dicek"));
+  assert.ok(kRes.records.filter((r) => r.rec_kbli).length >= 3900);
+  assert.ok(kRes.records.filter((r) => r.rec_tier === "AUTO_KEEP" && r.rec_kbli === r.kbli_asal).length >= 300);
 
-  // Every Layer 1 constrained row must respect allowed categories
+  // Every Layer 1 constrained row with an automatic code must respect allowed categories
   const allowedViolations = kRes.records.filter(
-    (r) => r.allowed_cats.length > 0 && (!r.rec_kategori || !r.allowed_cats.includes(r.rec_kategori))
+    (r) => r.allowed_cats.length > 0 && r.rec_kbli && (!r.rec_kategori || !r.allowed_cats.includes(r.rec_kategori))
   );
   assert.equal(allowedViolations.length, 0);
 
-  // Context-aware multi-field spot checks on real BPS 3206 rows
+  // Context-aware multi-field, keep-original, and abstain-when-no-fit checks on real BPS 3206 rows
   const byName = (sub) => kRes.records.find((r) => r.nama_usaha.includes(sub));
+  assert.equal(byName("PENDIDIKAN USIA DINI")?.rec_kbli, "85102");
+  assert.equal(byName("PENDIDIKAN USIA DINI")?.rec_tier, "AUTO_KEEP");
+  assert.equal(byName("MADRASAH AL-HASANAH")?.rec_kbli, "85203");
+  assert.equal(byName("MUBALIGH")?.rec_kbli, "85549");
   assert.equal(byName("YOGYA PRIN")?.rec_kbli, "82100");
   assert.equal(byName("OKSIGEN SUKARAJA")?.rec_kbli, "47779");
   assert.equal(byName("ODADING KARYADI")?.rec_kbli, "47242");
@@ -147,6 +152,8 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   assert.equal(byName("WAJIT IBU EJET")?.rec_kbli, "10792");
   assert.equal(byName("JASA MURAL")?.rec_kbli, "90120");
   assert.equal(byName("FREELANCE MC")?.rec_kbli, "90200");
+  assert.equal(byName("PENGRAJIN SALE PISANG")?.rec_kbli, "");
+  assert.equal(byName("Jasa bongkar barang")?.rec_kbli, "");
 
   assert.equal(inferPreferredCategory("Penjualan oksigen", "G", []), "G");
   const allOks = searchMasterKbli("penjualan oksigen", "", 10);
