@@ -273,7 +273,12 @@ export default function KbliPage() {
                   return (
                     <tr key={r.row_key} className="transition hover:bg-slate-50/70">
                       <td className="max-w-xs px-4 py-3 align-top">
-                        <div className="font-semibold text-slate-900">{r.nama_usaha}</div>
+                        <div className="font-semibold text-slate-900">
+                          {r.nama_usaha}
+                          {r.nama_komersial && r.nama_komersial !== r.nama_usaha ? (
+                            <span className="ml-1 font-normal text-slate-500">({r.nama_komersial})</span>
+                          ) : null}
+                        </div>
                         <div className="mt-0.5 line-clamp-2 text-slate-500">
                           {r.kegiatan || "-"}
                           {r.produk ? ` · ${r.produk}` : ""}
@@ -429,7 +434,11 @@ export default function KbliPage() {
       <Modal
         open={Boolean(activeRow)}
         onClose={() => setActiveRow(null)}
-        title={activeRow?.nama_usaha || "Detail KBLI"}
+        title={
+          activeRow?.nama_komersial && activeRow?.nama_komersial !== activeRow?.nama_usaha
+            ? `${activeRow.nama_usaha} (${activeRow.nama_komersial})`
+            : activeRow?.nama_usaha || "Detail KBLI"
+        }
         subtitle={`Kode Awal: ${activeRow?.kategori_asal || "?"} ${activeRow?.kbli_asal_raw || "-"}`}
         maxWidth="max-w-3xl"
       >

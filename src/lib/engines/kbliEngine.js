@@ -84,9 +84,10 @@ export async function parseKbliWorkbook(arrayBuffer) {
     const combinedText = `${namaUsaha} ${namaKomersial} ${kegiatan} ${produk}`;
     const rawKwHint = getKeywordHint(combinedText, allowedCats);
     const keepIslamicEduAsal =
-      rawKwHint?.kode === "85542" &&
+      (rawKwHint?.kode === "85542" || rawKwHint?.kode === "85102") &&
       allowedCats.length === 0 &&
-      new Set(["85203", "85313", "85317", "85541", "85542", "85549"]).has(kbliAsal);
+      new Set(["85103", "85203", "85313", "85317", "85541", "85542", "85549"]).has(kbliAsal) &&
+      !/\bRA\b/i.test(`${namaUsaha} ${namaKomersial}`);
     const kwHint = keepIslamicEduAsal ? null : rawKwHint;
     const s1 = saranList[0] || null;
 

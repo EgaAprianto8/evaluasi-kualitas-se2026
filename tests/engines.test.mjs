@@ -141,10 +141,14 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
 
   // Context-aware multi-field, keep-original, and abstain-when-no-fit checks on real BPS 3206 rows
   const byName = (sub) => kRes.records.find((r) => r.nama_usaha.includes(sub));
-  assert.equal(byName("PENDIDIKAN USIA DINI")?.rec_kbli, "85102");
-  assert.equal(byName("PENDIDIKAN USIA DINI")?.rec_tier, "AUTO_KEEP");
+  const byExact = (name) => kRes.records.find((r) => r.nama_usaha.trim() === name);
+  assert.equal(byName("PENDIDIKAN USIA DINI")?.rec_kbli, "85103");
+  assert.equal(byExact("RA SEJAHTERA")?.rec_kbli, "85103");
+  assert.equal(byExact("RA KHAS")?.rec_kbli, "85103");
   assert.equal(byName("MADRASAH AL-HASANAH")?.rec_kbli, "85203");
+  assert.equal(byName("MADRASAH AL-HASANAH")?.rec_tier, "AUTO_KEEP");
   assert.equal(byName("MUBALIGH")?.rec_kbli, "85549");
+  assert.equal(byName("MUBALIGH")?.rec_tier, "AUTO_KEEP");
   assert.equal(byName("YOGYA PRIN")?.rec_kbli, "82100");
   assert.equal(byName("OKSIGEN SUKARAJA")?.rec_kbli, "47779");
   assert.equal(byName("ODADING KARYADI")?.rec_kbli, "47242");

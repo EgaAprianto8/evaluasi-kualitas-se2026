@@ -15,6 +15,7 @@ const KEYWORD_KBLI_HINTS = [
   [["PANGKAS RAMBUT", "BARBER", "SALON KECANTIKAN", "POTONG RAMBUT"], "96210", "Pangkas Rambut & Salon"],
   [["LAUNDRY", "LONDRY", "CUCI SETRIKA", "BINATU"], "96200", "Penatu / Binatu"],
   [["VOUCHER WIFI", "RT RW NET", "JUAL WIFI", "INTERNET WIFI"], "61209", "Penjualan Kembali Telekomunikasi"],
+  [["RAUDHATUL ATHFAL", "BUSTANUL ATHFAL", "PAUD AL-QURAN", "PAUD ISLAM", "TK ISLAM", "TKQ", "TKA"], "85103", "Pendidikan Prasekolah Keagamaan Islam"],
   [["PENDIDIKAN AGAMA", "MADRASAH DINIYAH", "MADRASAH DINIAH", "TPQ", "TPA", "PENGAJIAN", "PESANTREN NONFORMAL"], "85542", "Pendidikan Keagamaan Nonformal"],
   [["PENDIDIKAN USIA DINI", "PAUD", "TAMAN KANAK"], "85102", "Pendidikan Taman Kanak-Kanak / PAUD Swasta"],
   [["WAJIT", "WAJIK", "KUE BASAH", "SERABI", "SURABI", "JAJANAN PASAR", "MARTABAK"], "10792", "Industri Kue Basah", "47242", "Perdagangan Eceran Roti, Kue Kering & Kue Basah"],
@@ -656,11 +657,20 @@ export function searchMasterKbliMulti(
 }
 
 export function getKeywordHint(text, allowedCats = null) {
-  const upper = String(text || "").toUpperCase();
-  const low = tokenizeText(text).join(" ");
+  const rawStr = String(text || "");
+  const upper = rawStr.toUpperCase();
+  const low = tokenizeText(rawStr).join(" ");
   const isTrade = TRADE_VERB_RE.test(low);
   const isMake = MAKE_VERB_RE.test(low);
   const allowedSet = Array.isArray(allowedCats) && allowedCats.length > 0 ? new Set(allowedCats) : null;
+
+  // Islamic preschool check (RA / Raudhatul Athfal / Bustanul Athfal) before secular TK 85102
+  if (/\bRA\b/i.test(rawStr) && /\b(USIA DINI|PAUD|ANAK|TK|PENDIDIKAN)\b/i.test(upper)) {
+    const rec85103 = getMasterKbliItem("85103");
+    if (rec85103 && (!allowedSet || allowedSet.has(rec85103.kategori))) {
+      return { kode: "85103", kategori: rec85103.kategori, judul: rec85103.judul, reason: "Pendidikan Prasekolah Keagamaan Islam (RA/PAUD)" };
+    }
+  }
 
   for (const [keywords, primaryCode, primaryReason, altCode, altReason] of KEYWORD_KBLI_HINTS) {
     if (!keywords.some((kw) => upper.includes(kw))) continue;
