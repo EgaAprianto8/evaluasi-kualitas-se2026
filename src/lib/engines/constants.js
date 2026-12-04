@@ -187,13 +187,13 @@ export const INPUT_UPLOAD_GUIDE = [
 ];
 
 export function detectInputKindByFilename(filename) {
-  const f = String(filename || "").toLowerCase();
+  const f = String(filename || "").trim().toLowerCase();
   if (!f.endsWith(".xlsx") || f.startsWith("~$")) return null;
   if (f.includes("konfirmasi")) return "konfirmasi";
   if (f.includes("tabulasi")) return "ntb";
-  if (f.includes("ekstrim")) return "ekstrim";
+  if (f.includes("ekstrim") || f.includes("ekstrem")) return "ekstrim";
   if (f.includes("ipas")) return "ipas";
   if (f.includes("publikasi") || f.includes("sebaran") || f.includes("dashboard")) return "dashboard";
-  if (/^(3206|3206_.*\.xlsx)$/.test(f) || f === "3206.xlsx") return "kbli";
+  if (/^\d{4}(?:[ _(-].*)?\.xlsx$/.test(f)) return "kbli";
   return null;
 }

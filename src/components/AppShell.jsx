@@ -13,10 +13,11 @@ import {
   Eye,
   Save,
   HelpCircle,
+  Upload,
   LogOut,
 } from "lucide-react";
 import { useSession } from "@/context/SessionContext";
-import { CheckpointModal, GuideModal, PreviewModal } from "@/components/AppModals";
+import { CheckpointModal, GuideModal, PreviewModal, UploadFilesModal } from "@/components/AppModals";
 import Modal from "@/components/Modal";
 
 const NAV_ITEMS = [
@@ -34,6 +35,7 @@ export default function AppShell({ children }) {
     openExportPreview,
     setCheckpointOpen,
     setGuideOpen,
+    setUploadModalOpen,
     switchSimulationMode,
     logout,
   } = useSession();
@@ -49,6 +51,9 @@ export default function AppShell({ children }) {
   const ntbCount = summary?.ntb?.ntb_minus_count || 0;
   const ipasCount = summary?.ipas?.drafts_count || 0;
   const konfCount = summary?.konfirmasi?.drafts_count || 0;
+  const inputEntries = Object.values(summary?.inputs || {});
+  const loadedInputs = inputEntries.filter((x) => x.exists).length;
+  const totalInputs = inputEntries.length || 6;
 
   const badgeText = (key) => {
     if (!summary) return null;
@@ -139,6 +144,18 @@ export default function AppShell({ children }) {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={() => setUploadModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                  loadedInputs < totalInputs
+                    ? "border-orange-300 bg-orange-50 text-orange-800 hover:bg-orange-100"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Upload File ({loadedInputs}/{totalInputs})
+              </button>
+              <button
+                type="button"
                 onClick={openExportPreview}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
               >
@@ -187,6 +204,7 @@ export default function AppShell({ children }) {
       <PreviewModal />
       <CheckpointModal />
       <GuideModal />
+      <UploadFilesModal />
 
       <Modal
         open={modeModalOpen}

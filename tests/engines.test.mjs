@@ -4,8 +4,9 @@ import path from "node:path";
 import test from "node:test";
 import ExcelJS from "exceljs";
 
+import { detectInputKindByFilename } from "../src/lib/engines/constants.js";
 import { normalizeKbli, routeKbliToPjkSheet } from "../src/lib/engines/common.js";
-import { inferPreferredCategory, searchMasterKbli } from "../src/lib/engines/kbliMaster.js";
+import { inferPreferredCategory, searchMasterKbli, searchMasterKbliMulti } from "../src/lib/engines/kbliMaster.js";
 import { parseKbliWorkbook, exportVerifiedKbliBuffer } from "../src/lib/engines/kbliEngine.js";
 import {
   getChangedSuggestionVars,
@@ -29,6 +30,19 @@ test("Normalization and PJK routing match BPS 3206 rules", () => {
   assert.equal(routeKbliToPjkSheet("R", "88906").sheet, "M,N,O,Q, R(86,88906-88907)");
   assert.equal(routeKbliToPjkSheet("R", "88905").sheet, "R(87,88101-88905),T(94)");
   assert.equal(routeKbliToPjkSheet("T", "95320").sheet, "I,J,K,L,S,T(95)");
+
+  assert.equal(detectInputKindByFilename("3206.xlsx"), "kbli");
+  assert.equal(detectInputKindByFilename("3206 (1).xlsx"), "kbli");
+  assert.equal(detectInputKindByFilename("3206_Konfirmasi_Data.xlsx"), "konfirmasi");
+  assert.equal(detectInputKindByFilename("Data_Ekstrim.xlsx"), "ekstrim");
+  assert.equal(detectInputKindByFilename("~$3206.xlsx"), null);
+
+  // Pure multi-field scoring (without keyword hint) prioritizes document/activity fit over isolated product token
+  const multiDoc = searchMasterKbliMulti(
+    { nama: "PRINT DOKUMEN", kegiatan: "Jasa pengetikan penyusunan dokumen", produk: "Novel, naskah, cerpen" },
+    { extraCodes: ["90111", "82100"], rankPriors: new Map([["90111", 260]]), limit: 5 }
+  );
+  assert.ok(["82100", "18111"].includes(multiDoc[0]?.kode) && multiDoc[0]?.kode !== "90111");
 });
 
 test("Simulator swaps category G and keeps healthy ratios", () => {
@@ -117,6 +131,22 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   assert.equal(kRes.records.filter((r) => !r.rec_kbli).length, 0);
   const withRec = kRes.records.find((r) => r.rec_kbli);
   assert.ok(withRec && withRec.rec_judul && !withRec.rec_judul.includes("Perlu dicek"));
+
+  // Every Layer 1 constrained row must respect allowed categories
+  const allowedViolations = kRes.records.filter(
+    (r) => r.allowed_cats.length > 0 && (!r.rec_kategori || !r.allowed_cats.includes(r.rec_kategori))
+  );
+  assert.equal(allowedViolations.length, 0);
+
+  // Context-aware multi-field spot checks on real BPS 3206 rows
+  const byName = (sub) => kRes.records.find((r) => r.nama_usaha.includes(sub));
+  assert.equal(byName("YOGYA PRIN")?.rec_kbli, "82100");
+  assert.equal(byName("OKSIGEN SUKARAJA")?.rec_kbli, "47779");
+  assert.equal(byName("ODADING KARYADI")?.rec_kbli, "47242");
+  assert.equal(byName("SERVICE HP")?.rec_kbli, "95102");
+  assert.equal(byName("WAJIT IBU EJET")?.rec_kbli, "10792");
+  assert.equal(byName("JASA MURAL")?.rec_kbli, "90120");
+  assert.equal(byName("FREELANCE MC")?.rec_kbli, "90200");
 
   assert.equal(inferPreferredCategory("Penjualan oksigen", "G", []), "G");
   const allOks = searchMasterKbli("penjualan oksigen", "", 10);

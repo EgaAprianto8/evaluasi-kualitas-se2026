@@ -90,6 +90,7 @@ export function SessionProvider({ children }) {
   const [previewData, setPreviewData] = useState(null);
   const [checkpointOpen, setCheckpointOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
 
   const kbliByKey = useMemo(() => {
     const m = new Map();
@@ -234,14 +235,14 @@ export function SessionProvider({ children }) {
       let loadedCount = 0;
       let parsedKbli = null;
       let parsedKonf = null;
-      const nextMeta = { ...inputMeta };
+      const updates = {};
 
       for (const { kind, file } of entries) {
         if (!kind || !file) continue;
         const buf = await file.arrayBuffer();
         const meta = { kind, name: file.name, lastModified: file.lastModified, bytes: buf };
         fileBuffersRef.current[kind] = meta;
-        nextMeta[kind] = { name: file.name, exists: true, lastModified: file.lastModified };
+        updates[kind] = { name: file.name, exists: true, lastModified: file.lastModified };
         await saveInputFileIdb(kind, meta);
         const parsed = await parseSingleSlot(kind, buf, file.name);
         if (kind === "kbli") parsedKbli = parsed;
@@ -249,13 +250,13 @@ export function SessionProvider({ children }) {
         loadedCount += 1;
       }
 
-      setInputMeta(nextMeta);
+      setInputMeta((prev) => ({ ...prev, ...updates }));
       if (parsedKbli || parsedKonf) {
         applyDeltaAgainstNewData(parsedKbli, parsedKonf);
       }
       return loadedCount;
     },
-    [inputMeta, parseSingleSlot, applyDeltaAgainstNewData]
+    [parseSingleSlot, applyDeltaAgainstNewData]
   );
 
   const loadSingleSlotFile = useCallback(
@@ -847,6 +848,8 @@ export function SessionProvider({ children }) {
         setCheckpointOpen,
         guideOpen,
         setGuideOpen,
+        uploadModalOpen,
+        setUploadModalOpen,
         switchSimulationMode,
         loadSingleSlotFile,
         loadMultipleFilesAuto,

@@ -19,7 +19,7 @@ export default function HomePage() {
     loadMultipleFilesAuto,
     loadSingleSlotFile,
   } = useSession();
-  const [showFiles, setShowFiles] = useState(false);
+  const [showFiles, setShowFiles] = useState(null);
 
   const kbli = summary?.kbli || {};
   const ntb = summary?.ntb || {};
@@ -27,12 +27,23 @@ export default function HomePage() {
   const konf = summary?.konfirmasi || {};
   const tables = summary?.datasets?.dashboardTables || [];
   const isSim = summary?.simulation_mode !== false;
-  const hasAnyFile = Object.values(summary?.inputs || {}).some((x) => x.exists);
+  const inputList = Object.values(summary?.inputs || {});
+  const loadedCount = inputList.filter((x) => x.exists).length;
+  const totalSlots = inputList.length || 6;
+  const allFilesLoaded = loadedCount >= totalSlots;
+  const hasAnyFile = loadedCount > 0;
+  const isFilesOpen = showFiles !== null ? showFiles : hasAnyFile && !allFilesLoaded;
   const [canPickFolder, setCanPickFolder] = useState(false);
 
   useEffect(() => {
     setCanPickFolder(isFolderPickerSupported());
   }, []);
+
+  const handleMultiChange = (e) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = "";
+    if (files.length > 0) loadMultipleFilesAuto(files);
+  };
 
   return (
     <div className="space-y-6">
@@ -44,6 +55,11 @@ export default function HomePage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50">
+            <Upload className="h-4 w-4 text-orange-600" />
+            Pilih File Excel (.xlsx)
+            <input type="file" multiple accept=".xlsx" className="hidden" onChange={handleMultiChange} />
+          </label>
           {canPickFolder && (
             <button
               type="button"
@@ -65,13 +81,19 @@ export default function HomePage() {
         </div>
       </div>
 
-      {/* Onboarding Upload Banner saat belum ada file Excel yang dimuat */}
-      {!loading && !hasAnyFile && (
+      {/* Onboarding & Lengkapi Upload Banner selama belum semua 6 file Excel dimuat */}
+      {!loading && !allFilesLoaded && (
         <div className="space-y-4 rounded-2xl border border-orange-200 bg-orange-50/60 p-6">
           <div>
-            <h2 className="text-base font-bold text-slate-900">Muat Data Excel SE2026 dari Komputer Anda</h2>
+            <h2 className="text-base font-bold text-slate-900">
+              {hasAnyFile
+                ? `Lengkapi File Excel Lainnya (${loadedCount} dari ${totalSlots} Dimuat)`
+                : "Muat Data Excel SE2026 dari Komputer Anda"}
+            </h2>
             <p className="mt-1 text-xs text-slate-600">
-              Pilih folder lokal tempat Anda menyimpan file unduhan, atau pilih langsung beberapa file <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">.xlsx</code> sekaligus. Sistem otomatis mengenali jenis file, menyaring data wilayah kerja Anda, dan memprosesnya langsung di browser.
+              {hasAnyFile
+                ? "Anda baru mengunggah sebagian file. Pilih banyak file sekaligus, pindai folder, atau klik Pilih File pada masing-masing baris yang masih bertanda Belum diisi."
+                : "Pilih folder lokal tempat Anda menyimpan file unduhan, atau pilih langsung beberapa file .xlsx sekaligus. Sistem otomatis mengenali jenis file, menyaring data wilayah kerja Anda, dan memprosesnya langsung di browser."}
             </p>
             <div className="mt-4 flex flex-wrap gap-2.5">
               {canPickFolder && (
@@ -90,7 +112,7 @@ export default function HomePage() {
                   multiple
                   accept=".xlsx"
                   className="hidden"
-                  onChange={(e) => loadMultipleFilesAuto(e.target.files)}
+                  onChange={handleMultiChange}
                 />
               </label>
             </div>
@@ -98,9 +120,9 @@ export default function HomePage() {
 
           <div className="border-t border-orange-200/70 pt-4">
             <h3 className="mb-2.5 text-xs font-bold uppercase tracking-wide text-orange-800">
-              Panduan File yang Perlu Diunggah (Urutan Utama → Opsional)
+              Panduan &amp; Upload File Sumber (Urutan Utama → Opsional)
             </h3>
-            <UploadGuideList inputsStatus={summary?.inputs} />
+            <UploadGuideList inputsStatus={summary?.inputs} onUploadSlot={loadSingleSlotFile} />
           </div>
         </div>
       )}
@@ -243,21 +265,23 @@ export default function HomePage() {
       <section className="rounded-2xl border border-slate-200 bg-white">
         <button
           type="button"
-          onClick={() => setShowFiles((v) => !v)}
+          onClick={() => setShowFiles((v) => !(v !== null ? v : hasAnyFile && !allFilesLoaded))}
           className="flex w-full items-center justify-between px-5 py-4 text-left"
         >
           <div>
-            <div className="text-sm font-semibold text-slate-900">Kelengkapan 6 File Excel Lokal</div>
+            <div className="text-sm font-semibold text-slate-900">
+              Kelengkapan {totalSlots} File Excel Lokal ({loadedCount}/{totalSlots} Siap)
+            </div>
             <div className="text-xs text-slate-500">
-              {showFiles
+              {isFilesOpen
                 ? "Klik untuk menutup daftar file sumber"
                 : "Klik untuk melihat slot file, muat folder OneDrive, atau unggah update terbaru"}
             </div>
           </div>
-          <span className="text-xs font-medium text-slate-600">{showFiles ? "Tutup" : "Kelola File"}</span>
+          <span className="text-xs font-medium text-slate-600">{isFilesOpen ? "Tutup" : "Kelola File"}</span>
         </button>
 
-        {showFiles && summary?.inputs && (
+        {isFilesOpen && summary?.inputs && (
           <div className="space-y-3 border-t border-slate-100 p-5">
             <div className="flex flex-wrap gap-2">
               {canPickFolder && (
@@ -276,7 +300,7 @@ export default function HomePage() {
                   multiple
                   accept=".xlsx"
                   className="hidden"
-                  onChange={(e) => loadMultipleFilesAuto(e.target.files)}
+                  onChange={handleMultiChange}
                 />
               </label>
             </div>
@@ -300,12 +324,16 @@ export default function HomePage() {
                         {info.exists ? "Siap" : "Belum diisi"}
                       </Badge>
                       <label className="cursor-pointer rounded-lg border border-slate-200 px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50">
-                        Pilih File
+                        {info.exists ? "Ganti" : "Pilih File"}
                         <input
                           type="file"
                           accept=".xlsx"
                           className="hidden"
-                          onChange={(e) => loadSingleSlotFile(key, e.target.files?.[0])}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = "";
+                            if (f) loadSingleSlotFile(key, f);
+                          }}
                         />
                       </label>
                     </div>

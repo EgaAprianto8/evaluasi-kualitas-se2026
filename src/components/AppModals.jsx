@@ -1,11 +1,12 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { Download, Upload, RotateCcw, CheckCircle2, AlertCircle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Download, Upload, FolderSync, RotateCcw, CheckCircle2, AlertCircle } from "lucide-react";
 import { toast } from "sonner";
 import Modal from "@/components/Modal";
 import Badge from "@/components/Badge";
 import UploadGuideList from "@/components/UploadGuideList";
+import { isFolderPickerSupported } from "@/lib/engines/folderSync";
 import { useSession } from "@/context/SessionContext";
 
 export function PreviewModal() {
@@ -268,7 +269,7 @@ export function CheckpointModal() {
 }
 
 export function GuideModal() {
-  const { guideOpen, setGuideOpen, summary } = useSession();
+  const { guideOpen, setGuideOpen, summary, loadSingleSlotFile } = useSession();
 
   return (
     <Modal
@@ -283,7 +284,7 @@ export function GuideModal() {
           <div className="text-xs font-bold uppercase tracking-wide text-orange-800">
             Daftar File dari Peningkatan Kualitas Data SE2026
           </div>
-          <UploadGuideList inputsStatus={summary?.inputs} compact />
+          <UploadGuideList inputsStatus={summary?.inputs} compact onUploadSlot={loadSingleSlotFile} />
         </div>
 
         <div className="space-y-2">
@@ -317,6 +318,76 @@ export function GuideModal() {
             <li><span className="font-mono font-semibold text-slate-900">#DC_04</span> — Informasi lain di luar kriteria di atas</li>
           </ul>
         </div>
+      </div>
+    </Modal>
+  );
+}
+
+export function UploadFilesModal() {
+  const {
+    uploadModalOpen,
+    setUploadModalOpen,
+    summary,
+    syncFromOneDriveFolder,
+    loadMultipleFilesAuto,
+    loadSingleSlotFile,
+  } = useSession();
+  const [canPickFolder, setCanPickFolder] = useState(false);
+
+  useEffect(() => {
+    setCanPickFolder(isFolderPickerSupported());
+  }, []);
+
+  const inputEntries = Object.values(summary?.inputs || {});
+  const loadedCount = inputEntries.filter((x) => x.exists).length;
+  const totalSlots = inputEntries.length || 6;
+
+  return (
+    <Modal
+      open={uploadModalOpen}
+      onClose={() => setUploadModalOpen(false)}
+      title={`Kelola & Upload File Excel (${loadedCount}/${totalSlots} Dimuat)`}
+      subtitle="Unggah file SE2026 secara bertahap — Anda tetap dapat menambah file yang belum diisi kapan saja."
+      maxWidth="max-w-3xl"
+    >
+      <div className="space-y-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-orange-200 bg-orange-50/60 p-3.5">
+          <div className="text-slate-700">
+            <span className="font-semibold text-slate-900">
+              {loadedCount === totalSlots
+                ? "Semua 6 file Excel sudah dimuat."
+                : `${totalSlots - loadedCount} file belum diunggah.`}
+            </span>{" "}
+            Pilih beberapa file sekaligus atau unggah satu per satu pada daftar di bawah.
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {canPickFolder && (
+              <button
+                type="button"
+                onClick={syncFromOneDriveFolder}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <FolderSync className="h-3.5 w-3.5 text-orange-600" /> Pindai Folder
+              </button>
+            )}
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
+              <Upload className="h-3.5 w-3.5" /> Pilih Banyak File (.xlsx)
+              <input
+                type="file"
+                multiple
+                accept=".xlsx"
+                className="hidden"
+                onChange={(e) => {
+                  const files = e.target.files ? Array.from(e.target.files) : [];
+                  e.target.value = "";
+                  if (files.length > 0) loadMultipleFilesAuto(files);
+                }}
+              />
+            </label>
+          </div>
+        </div>
+
+        <UploadGuideList inputsStatus={summary?.inputs} onUploadSlot={loadSingleSlotFile} />
       </div>
     </Modal>
   );

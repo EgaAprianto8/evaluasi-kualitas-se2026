@@ -1,14 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { Download, Plus, Trash2 } from "lucide-react";
+import { Download, Plus, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
 import Badge from "@/components/Badge";
 import Modal from "@/components/Modal";
 
 export default function IpasPage() {
-  const { summary, addIpasDraft, deleteIpasDraft, triggerExport } = useSession();
+  const { summary, addIpasDraft, deleteIpasDraft, triggerExport, loadSingleSlotFile } = useSession();
   const [modalOpen, setModalOpen] = useState(false);
   const [deskripsi, setDeskripsi] = useState("");
   const [variabel, setVariabel] = useState("semua variabel");
@@ -136,7 +136,20 @@ export default function IpasPage() {
               {existing.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="px-4 py-6 text-center text-slate-400">
-                    Belum ada file Permintaan IPAS yang dimuat.
+                    <div>Belum ada file Permintaan IPAS yang dimuat.</div>
+                    <label className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700">
+                      <Upload className="h-3.5 w-3.5" /> Upload Permintaan IPAS (.xlsx)
+                      <input
+                        type="file"
+                        accept=".xlsx"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = "";
+                          if (f) loadSingleSlotFile("ipas", f);
+                        }}
+                      />
+                    </label>
                   </td>
                 </tr>
               ) : (

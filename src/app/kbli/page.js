@@ -14,7 +14,7 @@ const CATEGORY_LIST = "ABCDEFGHIJKLMNOPQRSTUV".split("");
 const PAGE_SIZE = 30;
 
 export default function KbliPage() {
-  const { summary, saveKbliDecision, batchApproveKbli } = useSession();
+  const { summary, saveKbliDecision, batchApproveKbli, setUploadModalOpen } = useSession();
   const [page, setPage] = useState(1);
 
   const [q, setQ] = useState("");
@@ -113,7 +113,7 @@ export default function KbliPage() {
     setAlasan(dec?.alasan || row.rec_judul || row.rec_reason || "");
     setSyncKonf(dec ? Boolean(dec.sync_konfirmasi) : true);
     setMasterKat(autoKat);
-    setMasterQuery(row.kegiatan || row.produk || "");
+    setMasterQuery([row.kegiatan, row.produk].filter(Boolean).join(" ") || row.nama_usaha || "");
   };
 
   const remarkMap = summary?.constants?.remark_codes || {};
@@ -239,7 +239,14 @@ export default function KbliPage() {
               {allRecords.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
-                    Belum ada data KBLI. Muat file <code>3206.xlsx</code> di menu Beranda terlebih dahulu.
+                    <div>Belum ada data KBLI yang dimuat.</div>
+                    <button
+                      type="button"
+                      onClick={() => setUploadModalOpen(true)}
+                      className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700"
+                    >
+                      Upload File KBLI (.xlsx)
+                    </button>
                   </td>
                 </tr>
               ) : items.length === 0 ? (
@@ -281,9 +288,14 @@ export default function KbliPage() {
                             <div className="font-mono font-semibold text-orange-700">
                               {r.rec_kategori} {r.rec_kbli}
                             </div>
-                            <div className="mt-0.5 max-w-[210px] line-clamp-2 text-slate-500">
-                              {r.rec_judul || r.rec_reason || "-"}
+                            <div className="mt-0.5 max-w-[230px] line-clamp-2 text-slate-700">
+                              {r.rec_judul || "-"}
                             </div>
+                            {r.rec_reason && r.rec_reason !== r.rec_judul && (
+                              <div className="mt-0.5 max-w-[230px] line-clamp-1 text-[11px] text-slate-400" title={r.rec_reason}>
+                                {r.rec_reason}
+                              </div>
+                            )}
                           </>
                         ) : (
                           <span className="text-slate-400">Belum ada saran</span>
@@ -417,6 +429,23 @@ export default function KbliPage() {
                   {activeRow.ket_error}
                 </div>
               )}
+              {activeRow.rec_kbli && (
+                <div className="rounded-lg border border-orange-200 bg-orange-50/70 p-2.5 sm:col-span-2">
+                  <div className="font-semibold text-orange-800">
+                    Saran Utama Aplikasi:{" "}
+                    <span className="font-mono">
+                      {activeRow.rec_kategori} {activeRow.rec_kbli}
+                    </span>{" "}
+                    — {activeRow.rec_judul}
+                  </div>
+                  {activeRow.rec_reason && (
+                    <div className="mt-0.5 text-[11px] text-orange-700">{activeRow.rec_reason}</div>
+                  )}
+                  {activeRow.rec_deskripsi && (
+                    <div className="mt-1 line-clamp-3 text-[11px] text-slate-600">{activeRow.rec_deskripsi}</div>
+                  )}
+                </div>
+              )}
             </div>
 
             {activeRow.saran?.length > 0 && (
@@ -527,11 +556,18 @@ export default function KbliPage() {
                       }}
                       className="flex w-full items-start justify-between gap-2 px-3 py-2 text-left hover:bg-orange-50/50"
                     >
-                      <div>
-                        <span className="font-mono font-semibold text-slate-900">
-                          {m.kategori} {m.kode}
-                        </span>{" "}
-                        <span className="text-slate-700">— {m.judul}</span>
+                      <div className="min-w-0">
+                        <div>
+                          <span className="font-mono font-semibold text-slate-900">
+                            {m.kategori} {m.kode}
+                          </span>{" "}
+                          <span className="text-slate-700">— {m.judul}</span>
+                        </div>
+                        {m.deskripsi && (
+                          <div className="mt-0.5 line-clamp-2 text-[11px] text-slate-400">
+                            {m.deskripsi}
+                          </div>
+                        )}
                       </div>
                       <span className="shrink-0 text-[11px] font-semibold text-orange-600">Pilih</span>
                     </button>

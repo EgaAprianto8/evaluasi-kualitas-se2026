@@ -1,13 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { Download, CheckCircle2, AlertCircle, Trash2 } from "lucide-react";
+import { Download, CheckCircle2, AlertCircle, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
 import Badge from "@/components/Badge";
 
 export default function ExportPage() {
-  const { summary, deleteKonfirmasiDraft, triggerExport } = useSession();
+  const { summary, deleteKonfirmasiDraft, triggerExport, loadSingleSlotFile } = useSession();
   const [selectedSheet, setSelectedSheet] = useState("");
   const [showExisting, setShowExisting] = useState(false);
 
@@ -22,6 +22,7 @@ export default function ExportPage() {
     (rows || []).filter((r) => r.is_3206).map((r) => ({ ...r, sheet }))
   );
   const isSim = summary?.simulation_mode !== false;
+  const hasKonfTemplate = Boolean(summary?.inputs?.konfirmasi?.exists);
 
   const handleDelete = async (id) => {
     await deleteKonfirmasiDraft(id);
@@ -36,6 +37,28 @@ export default function ExportPage() {
           Kumpulan perbaikan siap diunduh menjadi file Excel resmi sesuai template Provinsi (langsung di browser Anda).
         </p>
       </div>
+
+      {!hasKonfTemplate && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-orange-200 bg-orange-50/70 p-4 text-xs">
+          <div className="text-slate-700">
+            <span className="font-semibold text-slate-900">Template Konfirmasi Data belum dimuat.</span>{" "}
+            Unduh dari portal menu <b>06.Usulan Perbaikan</b> lalu unggah di sini agar hasil verifikasi siap diekspor.
+          </div>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
+            <Upload className="h-3.5 w-3.5" /> Upload Konfirmasi Data (.xlsx)
+            <input
+              type="file"
+              accept=".xlsx"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) loadSingleSlotFile("konfirmasi", f);
+              }}
+            />
+          </label>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5">

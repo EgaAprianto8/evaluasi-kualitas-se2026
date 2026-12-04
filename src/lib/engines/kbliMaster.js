@@ -1,4 +1,4 @@
-/** In-memory Master KBLI 2025 index (1,559 codes) + IDF synonym search + keyword hints. */
+/** In-memory Master KBLI 2025 index (1,559 codes), positive/exclusion split, IDF synonym & multi-field search. */
 
 import masterRaw from "../../data/master_kbli_2025.json" with { type: "json" };
 import { normalizeCategory, normalizeKbli } from "./common.js";
@@ -6,25 +6,79 @@ import { normalizeCategory, normalizeKbli } from "./common.js";
 const KEYWORD_KBLI_HINTS = [
   [["TAMBAL BAN", "BENGKEL MOTOR", "REPARASI MOTOR", "SERVICE MOTOR", "SERVIS MOTOR"], "95320", "Reparasi Sepeda Motor"],
   [["BENGKEL MOBIL", "REPARASI MOBIL", "SERVICE MOBIL", "SERVIS MOBIL"], "95311", "Reparasi Mobil"],
-  [["MENJAHIT PAKAIAN", "JAHIT PAKAIAN", "PENJAHIT", "TAILOR", "VERMAK", "PAYET"], "14120", "Penjahitan Pakaian Sesuai Pesanan"],
-  [["WARKOP", "WARUNG KOPI", "KEDAI KOPI", "COFFE", "KOPI SIAP SAJI"], "56303", "Kedai Minuman / Kopi"],
+  [["SERVICE HP", "SERVIS HP", "REPARASI HP"], "95102", "Reparasi Peralatan Komunikasi / HP"],
+  [["MENJAHIT PAKAIAN", "JAHIT PAKAIAN", "PENJAHIT", "TAILOR", "VERMAK", "PAYET"], "14120", "Penjahitan Pakaian Sesuai Pesanan", "95291", "Aktivitas Vermak Pakaian"],
+  [["WARKOP", "WARUNG KOPI", "KEDAI KOPI", "COFFE", "COFFEE", "KOPI SIAP SAJI"], "56303", "Kedai Minuman / Kopi"],
   [["WARUNG NASI", "WARTEG", "RUMAH MAKAN", "KUPAT TAHU", "BAKSO", "MIE AYAM", "SEBLAK", "SATE", "SOTO", "NASI GORENG", "AYAM GEPREK", "PECEL LELE", "CILOK", "CIMOL"], "56102", "Warung Makan / Rumah Makan"],
   [["KATERING", "CATERING", "MBG", "SPPG"], "56290", "Penyediaan Makanan Lainnya / Jasa Boga"],
   [["JASA ANGKUT", "ANGKUTAN BARANG", "EKSPEDISI", "TRUK BARANG"], "49231", "Angkutan Bermotor Barang Umum"],
   [["PANGKAS RAMBUT", "BARBER", "SALON KECANTIKAN", "POTONG RAMBUT"], "96210", "Pangkas Rambut & Salon"],
-  [["LAUNDRY", "CUCI SETRIKA", "BINATU"], "96200", "Penatu / Binatu"],
+  [["LAUNDRY", "LONDRY", "CUCI SETRIKA", "BINATU"], "96200", "Penatu / Binatu"],
   [["VOUCHER WIFI", "RT RW NET", "JUAL WIFI", "INTERNET WIFI"], "61209", "Penjualan Kembali Telekomunikasi"],
   [["PENDIDIKAN AGAMA", "MADRASAH DINIYAH", "TPQ", "TPA", "PENGAJIAN", "PESANTREN NONFORMAL"], "85542", "Pendidikan Keagamaan Nonformal"],
-  [["KUE BASAH", "SERABI", "SURABI", "JAJANAN PASAR", "MARTABAK"], "10792", "Industri Kue Basah"],
+  [["WAJIT", "WAJIK", "KUE BASAH", "SERABI", "SURABI", "JAJANAN PASAR", "MARTABAK"], "10792", "Industri Kue Basah", "47242", "Perdagangan Eceran Roti, Kue Kering & Kue Basah"],
+  [["ODADING"], "47242", "Perdagangan Eceran Roti & Kue", "10710", "Industri Produk Bakeri"],
+  [["ISI ULANG OKSIGEN", "PENJUALAN OKSIGEN"], "47779", "Perdagangan Eceran Bahan Kimia & Gas Non-LPG", "20112", "Industri Gas Industri"],
+  [["JASA KETIK", "JASA PENGETIKAN", "TUGAS KULIAH", "PRINT DOKUMEN", "JASA PRINT", "KETIK DAN PRINT"], "82100", "Penyiapan Dokumen, Pengetikan & Penunjang Kantor"],
+  [["FOTOCOPY", "PHOTOCOPY", "FOTOKOPI"], "82100", "Jasa Fotokopi & Penyiapan Dokumen", "18111", "Pencetakan Umum"],
+  [["JASA MURAL", "LUKIS DINDING"], "90120", "Aktivitas Penciptaan Karya Seni Rupa"],
+  [["FREELANCE MC", "PEMBAWA ACARA"], "90200", "Aktivitas Seni Pertunjukan & Hiburan Panggung"],
+  [["SERVICE JEMURAN", "REPARASI JEMURAN"], "95240", "Reparasi & Pemeliharaan Furnitur dan Perlengkapan Rumah"],
   [["UMROH", "UMRAH", "BIRO PERJALANAN", "TRAVEL HAJI"], "79122", "Biro Perjalanan Ibadah Umrah & Haji"],
   [["MENDONG", "ANYAMAN BAMBU", "ANYAMAN ROTAN", "ANYAMAN PANDAN"], "16291", "Industri Barang Anyaman"],
-  [["BAHAN BANGUNAN", "MATERIAL KONSTRUKSI", "MATERIAL BANGUNAN"], "47521", "Perdagangan Eceran Bahan & Material Konstruksi"],
+  [["BAHAN BANGUNAN", "MATERIAL KONSTRUKSI", "MATERIAL BANGUNAN", "TOKO BANGUNAN"], "47521", "Perdagangan Eceran Bahan & Material Konstruksi"],
   [["KELONTONG", "KELONTONGAN", "SEMBAKO", "WARUNG HARIAN"], "47112", "Perdagangan Eceran Makanan/Minuman/Barang Harian"],
 ];
 
 const STOP_WORDS = new Set([
-  "dan", "yang", "untuk", "usaha", "jasa", "lainnya", "dari", "dengan", "di", "ke", "atau", "dalam", "berbagai", "macam",
+  "dan", "yang", "untuk", "usaha", "jasa", "lainnya", "dari", "dengan", "di", "ke", "atau", "dalam",
+  "berbagai", "macam", "serta", "seperti", "secara", "atas", "dasar", "tidak", "selain", "bukan",
+  "kelompok", "mencakup", "termasuk", "ytdl", "adalah", "yaitu", "pada", "oleh", "ini", "bagian",
+  "mulai", "hingga", "sampai", "sesuai", "menjadi", "melakukan", "milik", "sendiri", "orang", "sehari",
 ]);
+
+const WEAK_MODIFIER_TERMS = new Set([
+  "penjualan", "jual", "jualan", "menjual", "dagang", "pedagang", "penjual",
+  "toko", "kios", "warung", "membuat", "pembuatan", "bikin", "produksi", "mengolah", "online",
+  "keliling", "rumah", "umum", "khusus", "pekerjaan", "pekerja", "layanan", "penyedia", "penyediaan",
+  "alat", "peralatan", "barang", "bahan", "produk", "kegiatan", "aktivitas", "mandiri", "perencanaan",
+]);
+
+const TOKEN_ALIAS = {
+  prin: "print",
+  ngeprint: "print",
+  printing: "print",
+  fc: "fotokopi",
+  fotocopy: "fotokopi",
+  photocopy: "fotokopi",
+  service: "reparasi",
+  servis: "reparasi",
+  kripik: "keripik",
+  meubel: "furnitur",
+  mebel: "furnitur",
+  afliator: "afiliasi",
+  affiliator: "afiliasi",
+  affiliate: "afiliasi",
+  sopir: "pengemudi",
+  supir: "pengemudi",
+  asessoris: "aksesori",
+  aksesoris: "aksesori",
+  asesoris: "aksesori",
+  laundry: "penatu",
+  londry: "penatu",
+  binatu: "penatu",
+  tailor: "penjahitan",
+  jait: "jahit",
+  coffe: "kopi",
+  coffee: "kopi",
+  umroh: "umrah",
+  wajit: "wajik",
+  hantara: "hantaran",
+  pakain: "pakaian",
+  mngubah: "mengubah",
+  laket: "paket",
+  merauat: "meraut",
+};
 
 const FIELD_SYNONYMS = {
   penjualan: ["perdagangan", "eceran"],
@@ -33,46 +87,112 @@ const FIELD_SYNONYMS = {
   menjual: ["perdagangan", "eceran"],
   dagang: ["perdagangan"],
   pedagang: ["perdagangan"],
+  penjual: ["perdagangan", "eceran"],
   toko: ["perdagangan", "eceran"],
   kios: ["perdagangan", "eceran"],
   warung: ["perdagangan", "kedai", "makan"],
   agen: ["perdagangan", "agen"],
   grosir: ["perdagangan", "besar"],
   glosiran: ["perdagangan", "besar"],
+  online: ["daring", "platform", "digital", "intermediasi", "perdagangan", "eceran"],
+  daring: ["platform", "digital", "intermediasi", "perdagangan", "eceran"],
+  olshop: ["daring", "platform", "digital", "perdagangan", "eceran"],
+  afiliasi: ["platform", "digital", "intermediasi", "perdagangan", "periklanan"],
   membuat: ["industri", "pembuatan"],
   pembuatan: ["industri"],
   bikin: ["industri"],
   produksi: ["industri"],
   pabrik: ["industri"],
   pengrajin: ["industri", "kerajinan"],
+  perajin: ["industri", "kerajinan"],
   jahit: ["penjahitan", "pakaian"],
   menjahit: ["penjahitan", "pakaian"],
   vermak: ["penjahitan", "pakaian"],
-  bengkel: ["reparasi"],
-  servis: ["reparasi"],
-  service: ["reparasi"],
+  bengkel: ["reparasi", "pemeliharaan"],
+  reparasi: ["reparasi", "pemeliharaan"],
   bangunan: ["konstruksi", "material"],
   material: ["konstruksi"],
   travel: ["perjalanan", "biro"],
   kelontong: ["swalayan", "makanan", "eceran"],
   kelontongan: ["swalayan", "makanan", "eceran"],
   sembako: ["makanan", "eceran"],
-  makanan: ["pangan", "makanan"],
+  makanan: ["pangan", "makanan", "olaha"],
   oksigen: ["gas", "kimia"],
   kimia: ["kimia", "gas"],
+  print: ["pencetakan", "pengetikan", "dokumen", "fotokopi", "penduplikasian"],
+  cetak: ["pencetakan", "cetakan"],
+  percetakan: ["pencetakan", "cetakan"],
+  fotokopi: ["penduplikasian", "penyiapan", "dokumen", "pencetakan"],
+  ketik: ["pengetikan", "dokumen", "penyiapan", "kantor"],
+  pengetikan: ["dokumen", "penyiapan", "kantor", "administrasi"],
+  kuliah: ["penyiapan", "dokumen", "pengetikan", "penduplikasian"],
+  tugas: ["dokumen", "pengetikan", "penyiapan"],
+  penyusunan: ["penyiapan", "pengetikan", "dokumen"],
+  naskah: ["dokumen", "pengetikan", "pencetakan", "penyuntingan", "buku"],
+  novel: ["buku", "pencetakan", "sastra", "cerpen", "penulisan"],
+  cerpen: ["sastra", "penulisan", "pencetakan"],
+  mc: ["pertunjukan", "hiburan", "panggung", "penunjang"],
+  hiburan: ["pertunjukan", "kesenian", "panggung"],
+  mural: ["pelukis", "seni", "rupa", "lukisan"],
+  lukis: ["pelukis", "seni", "rupa"],
+  odading: ["roti", "kue", "basah", "bakeri", "makanan"],
+  wajik: ["kue", "basah", "makanan"],
+  kicimpring: ["kerupuk", "keripik", "peyek", "makanan"],
+  opak: ["kerupuk", "keripik", "peyek"],
+  jemuran: ["perlengkapan", "rumah", "furnitur"],
+  tampah: ["anyaman", "bambu", "rotan"],
+  kapulaga: ["rempah", "pertanian", "bumbu", "makanan"],
+  kapol: ["rempah", "pertanian", "bumbu"],
+  emas: ["perhiasan", "logam", "mulia"],
+  pengemudi: ["angkutan", "sewa", "penumpang", "darat"],
+  pulsa: ["telekomunikasi", "seluler"],
+  kuota: ["telekomunikasi", "internet"],
+  quota: ["telekomunikasi", "internet"],
+  konter: ["telekomunikasi", "komunikasi"],
+  hp: ["telepon", "seluler", "komunikasi", "ponsel"],
+  bensin: ["bahan", "bakar", "minyak", "bbm"],
+  hajatan: ["acara", "pesta", "boga"],
+  nikahan: ["acara", "pesta", "boga"],
+  koki: ["makanan", "boga"],
+  memasak: ["makanan", "boga"],
+  sablon: ["pencetakan", "kain", "plastik", "tekstil"],
+  hantaran: ["pengepakan", "desain", "pengemasan"],
+  parsel: ["pengepakan", "makanan", "pengemasan"],
 };
 
-const GENERIC_ACTION_TERMS = new Set([
-  "penjualan", "jual", "jualan", "menjual", "dagang", "pedagang", "toko", "kios", "warung", "membuat", "pembuatan", "bikin", "produksi",
-]);
+const GENERIC_ACTION_TERMS = WEAK_MODIFIER_TERMS;
+
+const TRADE_VERB_RE = /\b(jual|jualan|penjualan|penjual|menjual|beli|dagang|pedagang|perdagangan|toko|warung|kios|grosir|glosiran|eceran|pemasok)\b/;
+const MAKE_VERB_RE = /\b(industri|produksi|memproduksi|membuat|pembuatan|bikin|mengolah|pengolahan|pabrik|pengrajin|perajin|jahit|menjahit|konveksi|bordir|rajut|sablon|mencetak|percetakan)\b/;
+const SERVICE_VERB_RE = /\b(jasa|service|servis|reparasi|perbaikan|vermak|sewa|menyewakan|penyewaan|rental|pangkas|salon|laundry|londry|fotokopi|fotocopy|photocopy|pengetikan|ketik|print|prin|lukis|mural|mc|kursus|bimbel|mengajar|pengemudi|supir|sopir|las|bengkel|tambal)\b/;
 
 let _index = null;
+
+function canonicalizeToken(tok) {
+  return TOKEN_ALIAS[tok] || tok;
+}
+
+function tokenizeText(text = "") {
+  const raw = String(text || "").toLowerCase().match(/[a-z0-9]+/g) || [];
+  return raw.map(canonicalizeToken);
+}
+
+function addPostings(map, key, idx) {
+  let arr = map.get(key);
+  if (!arr) {
+    arr = [];
+    map.set(key, arr);
+  }
+  arr.push(idx);
+}
 
 function ensureIndex() {
   if (_index) return _index;
   const items = [];
   const byCode = new Map();
   const docFreq = new Map();
+  const posIndex = new Map();
+  const prefix4Index = new Map();
 
   for (const row of masterRaw) {
     const kode = normalizeKbli(row.kode);
@@ -80,40 +200,164 @@ function ensureIndex() {
     const kategori = normalizeCategory(row.kategori);
     const judul = String(row.judul || "").trim();
     const deskripsi = String(row.deskripsi || "").trim();
+
+    const exclMatch = deskripsi.match(/\bKelompok ini tidak mencakup\b/i);
+    const posDesc = exclMatch ? deskripsi.slice(0, exclMatch.index).trim() : deskripsi;
+    const negDesc = exclMatch ? deskripsi.slice(exclMatch.index).trim() : "";
+
+    const titleWords = tokenizeText(judul);
+    const posDescWords = tokenizeText(posDesc);
+    const negDescWords = tokenizeText(negDesc);
+    const posWords = [...tokenizeText(`${kode} ${kategori}`), ...titleWords, ...posDescWords];
     const blob = `${kode} ${kategori} ${judul} ${deskripsi}`.toLowerCase();
-    const blobWords = blob.match(/[a-z0-9]+/g) || [];
-    const titleWords = judul.toLowerCase().match(/[a-z0-9]+/g) || [];
+
+    const itemIdx = items.length;
     const item = {
+      _idx: itemIdx,
       kode,
       kategori,
       judul,
       deskripsi,
       _judulLow: judul.toLowerCase(),
       _blob: blob,
-      _wordSet: new Set(blobWords),
-      _titleSet: new Set(titleWords),
-      _words: blobWords,
+      _posBlob: `${kode} ${kategori} ${judul} ${posDesc}`.toLowerCase(),
       _titleWords: titleWords,
+      _titleSet: new Set(titleWords),
+      _posDescWords: posDescWords,
+      _posDescSet: new Set(posDescWords),
+      _negDescSet: new Set(negDescWords),
+      _words: posWords,
+      _wordSet: new Set(posWords),
     };
+
     items.push(item);
     byCode.set(kode, item);
 
-    const uniqWords = new Set(blobWords.filter((w) => w.length >= 2));
-    for (const w of uniqWords) docFreq.set(w, (docFreq.get(w) || 0) + 1);
+    const uniqPosWords = new Set(posWords.filter((w) => w.length >= 2));
+    const seenP4 = new Set();
+    for (const w of uniqPosWords) {
+      docFreq.set(w, (docFreq.get(w) || 0) + 1);
+      addPostings(posIndex, w, itemIdx);
+      if (w.length >= 4) {
+        const p4 = w.slice(0, 4);
+        if (!seenP4.has(p4)) {
+          seenP4.add(p4);
+          addPostings(prefix4Index, p4, itemIdx);
+        }
+      }
+    }
   }
 
-  _index = { items, byCode, docFreq };
+  _index = { items, byCode, docFreq, posIndex, prefix4Index };
   return _index;
 }
 
-function matchesTerm(item, term, inTitleOnly = false) {
-  const set = inTitleOnly ? item._titleSet : item._wordSet;
+function matchesTermInSet(set, words, term) {
   if (set.has(term)) return true;
   if (term.length >= 4) {
-    const arr = inTitleOnly ? item._titleWords : item._words;
-    return arr.some((w) => w.startsWith(term));
+    return words.some((w) => w.startsWith(term));
   }
   return false;
+}
+
+function buildTokenGroups(text, index) {
+  const { items, docFreq } = index;
+  const rawTokens = tokenizeText(text);
+  const coreTokens = rawTokens.filter((t) => !STOP_WORDS.has(t) && t.length >= 2);
+  const activeTokens = coreTokens.length > 0 ? coreTokens : rawTokens.filter((t) => t.length >= 2);
+
+  const seen = new Set();
+  const groups = [];
+  for (const t of activeTokens) {
+    if (seen.has(t)) continue;
+    seen.add(t);
+    const syns = FIELD_SYNONYMS[t] || [];
+    const primaryDf = docFreq.get(t) || items.length;
+    const idf = Math.max(1, Math.log((items.length + 1) / (primaryDf + 0.5)));
+    groups.push({ primary: t, variants: [t, ...syns], idf });
+  }
+  return groups;
+}
+
+function gatherCandidateIndices(allGroups, index, usePrefix = true) {
+  const { posIndex, prefix4Index } = index;
+  const idxSet = new Set();
+  for (const g of allGroups) {
+    let exactHitsForGroup = 0;
+    for (const term of g.variants) {
+      const exact = posIndex.get(term);
+      if (exact) {
+        exactHitsForGroup += exact.length;
+        for (const idx of exact) idxSet.add(idx);
+      }
+    }
+    if (usePrefix && exactHitsForGroup === 0 && g.primary.length >= 4) {
+      const p4 = prefix4Index.get(g.primary.slice(0, 4));
+      if (p4 && p4.length <= 80) {
+        for (const idx of p4) idxSet.add(idx);
+      }
+    }
+  }
+  return idxSet;
+}
+
+function scoreGroupField(groups, it) {
+  let score = 0;
+  let topicHits = 0;
+  let matchedCount = 0;
+  const matchedTerms = [];
+
+  for (const g of groups) {
+    const isGeneric = GENERIC_ACTION_TERMS.has(g.primary);
+    const inTitlePrimary = matchesTermInSet(it._titleSet, it._titleWords, g.primary);
+    const inDescPrimary = !inTitlePrimary && matchesTermInSet(it._posDescSet, it._posDescWords, g.primary);
+
+    if (inTitlePrimary || inDescPrimary) {
+      matchedCount += 1;
+      if (isGeneric) {
+        score += 10;
+      } else {
+        topicHits += 1;
+        const base = inTitlePrimary ? 52 : 34;
+        const rareBoost = g.idf >= 2.5 ? 95 : 0;
+        score += base * (1 + g.idf * 0.85) + rareBoost;
+        matchedTerms.push(g.primary);
+      }
+      continue;
+    }
+
+    let matchedVar = null;
+    let varInTitle = false;
+    for (const v of g.variants) {
+      if (v === g.primary) continue;
+      if (matchesTermInSet(it._titleSet, it._titleWords, v)) {
+        matchedVar = v;
+        varInTitle = true;
+        break;
+      }
+      if (matchesTermInSet(it._posDescSet, it._posDescWords, v)) {
+        matchedVar = v;
+        break;
+      }
+    }
+
+    if (matchedVar) {
+      matchedCount += 1;
+      if (isGeneric) {
+        score += 6;
+      } else {
+        topicHits += 1;
+        const base = varInTitle ? 32 : 20;
+        score += base * Math.min(2.6, 1 + g.idf * 0.42);
+        matchedTerms.push(g.primary);
+      }
+    } else if (!isGeneric && it._negDescSet.has(g.primary)) {
+      // Explicit exclusion clause in KBLI 2025 ("Kelompok ini tidak mencakup ...")
+      score -= 18;
+    }
+  }
+
+  return { score, topicHits, matchedCount, matchedTerms };
 }
 
 export function getMasterKbliItem(kode) {
@@ -128,22 +372,28 @@ export function inferPreferredCategory(text = "", fallbackKat = "", allowedCats 
   const allowed = Array.isArray(allowedCats) && allowedCats.length > 0 ? allowedCats : null;
   if (allowed && allowed.length === 1) return allowed[0];
 
-  const low = String(text || "").toLowerCase();
-  const tradeWords = /\b(jual|jualan|penjualan|dagang|pedagang|perdagangan|toko|warung|kios|grosir|glosiran)\b/;
-  if (tradeWords.test(low) && (!allowed || allowed.includes("G"))) return "G";
+  const low = tokenizeText(text).join(" ");
+  const isTrade = TRADE_VERB_RE.test(low);
+  const isMake = MAKE_VERB_RE.test(low);
+  const isRepairPersonal = /\b(bengkel|reparasi|pangkas|salon|penatu|vermak)\b/.test(low);
+  const isDocOffice = /\b(fotokopi|pengetikan|administrasi|kesekretariatan|transkripsi|print|tugas kuliah)\b/.test(low) && !/\bpercetakan\b/.test(low);
+  const isFoodStall = /\b(warung nasi|warteg|rumah makan|kedai|katering|catering|warkop|jajanan)\b/.test(low);
 
-  const repairWords = /\b(bengkel|reparasi|servis|service|pangkas|salon|laundry)\b/;
-  if (repairWords.test(low) && (!allowed || allowed.includes("T"))) return "T";
-
-  const makeWords = /\b(industri|produksi|membuat|pabrik|pengrajin|jahit|menjahit|konveksi|kue|tahu|tempe)\b/;
-  if (makeWords.test(low) && (!allowed || allowed.includes("C"))) return "C";
+  if (isRepairPersonal && (!allowed || allowed.includes("T"))) return "T";
+  if (isDocOffice && !isTrade && (!allowed || allowed.includes("O"))) return "O";
+  if (isFoodStall && !isMake && (!allowed || allowed.includes("I"))) return "I";
+  if (isTrade && !isMake && (!allowed || allowed.includes("G"))) return "G";
+  if (isMake && !isTrade && (!allowed || allowed.includes("C"))) return "C";
+  if (isTrade && (!allowed || allowed.includes("G"))) return "G";
+  if (isMake && (!allowed || allowed.includes("C"))) return "C";
 
   if (fallbackKat && (!allowed || allowed.includes(fallbackKat))) return fallbackKat;
   return allowed ? allowed[0] : "";
 }
 
 export function searchMasterKbli(query = "", kategori = "", limit = 25, allowedCats = null) {
-  const { items, docFreq } = ensureIndex();
+  const index = ensureIndex();
+  const { items, docFreq } = index;
   let q = String(query || "").trim().toLowerCase();
   let kat = normalizeCategory(kategori);
 
@@ -160,68 +410,54 @@ export function searchMasterKbli(query = "", kategori = "", limit = 25, allowedC
   const allowedSet = Array.isArray(allowedCats) && allowedCats.length > 0 ? new Set(allowedCats) : null;
   const codeDigits = /^\d+$/.test(q) ? q : "";
 
-  const rawTokens = q.split(/[\s,./()\-]+/).filter(Boolean);
-  const coreTokens = rawTokens.filter((t) => !STOP_WORDS.has(t));
-  const activeTokens = coreTokens.length > 0 ? coreTokens : rawTokens;
-  const groups = activeTokens.map((t) => {
-    const syns = FIELD_SYNONYMS[t] || [];
-    const primaryDf = docFreq.get(t) || items.length;
-    const idf = Math.max(1, Math.log((items.length + 1) / (primaryDf + 0.5)));
-    return { primary: t, variants: [t, ...syns], idf };
-  });
-
-  const scored = [];
-  for (const it of items) {
-    if (kat && it.kategori !== kat) continue;
-    if (allowedSet && !allowedSet.has(it.kategori)) continue;
-
-    if (groups.length === 0) {
-      scored.push([1, it]);
-      continue;
+  if (!q) {
+    const res = [];
+    for (const it of items) {
+      if (kat && it.kategori !== kat) continue;
+      if (allowedSet && !allowedSet.has(it.kategori)) continue;
+      res.push({ kode: it.kode, kategori: it.kategori, judul: it.judul, deskripsi: it.deskripsi });
+      if (res.length >= limit) break;
     }
+    return res;
+  }
 
-    if (codeDigits) {
-      if (it.kode === codeDigits || it.kode.startsWith(codeDigits) || it._blob.includes(codeDigits)) {
+  if (codeDigits) {
+    const scored = [];
+    for (const it of items) {
+      if (kat && it.kategori !== kat) continue;
+      if (allowedSet && !allowedSet.has(it.kategori)) continue;
+      if (it.kode === codeDigits || it.kode.startsWith(codeDigits) || it._posBlob.includes(codeDigits)) {
         let codeScore = 10;
         if (it.kode === codeDigits) codeScore = 500;
         else if (it.kode.startsWith(codeDigits)) codeScore = 300;
         else if (it.kode.includes(codeDigits)) codeScore = 150;
         scored.push([codeScore, it]);
       }
-      continue;
     }
+    scored.sort((a, b) => b[0] - a[0] || a[1].kode.localeCompare(b[1].kode));
+    return scored.slice(0, limit).map(([, it]) => ({
+      kode: it.kode,
+      kategori: it.kategori,
+      judul: it.judul,
+      deskripsi: it.deskripsi,
+    }));
+  }
 
-    let matchedGroups = 0;
-    let topicHits = 0;
-    let score = 0;
+  const groups = buildTokenGroups(q, { items, docFreq });
+  const candIdxs = gatherCandidateIndices(groups, index);
+  const scored = [];
 
-    for (const g of groups) {
-      const hitPrimary = matchesTerm(it, g.primary, false);
-      const matchedVar = !hitPrimary ? g.variants.find((v) => matchesTerm(it, v, false)) : null;
-      if (!hitPrimary && !matchedVar) continue;
+  for (const idx of candIdxs) {
+    const it = items[idx];
+    if (kat && it.kategori !== kat) continue;
+    if (allowedSet && !allowedSet.has(it.kategori)) continue;
 
-      matchedGroups += 1;
-      const isGenericAction = GENERIC_ACTION_TERMS.has(g.primary);
-      if (isGenericAction) {
-        score += 12;
-      } else if (hitPrimary) {
-        topicHits += 1;
-        const base = matchesTerm(it, g.primary, true) ? 50 : 30;
-        const rareBoost = g.idf >= 2.5 ? 100 : 0;
-        score += base * (1 + g.idf * 0.9) + rareBoost;
-      } else {
-        topicHits += 1;
-        const varBase = matchesTerm(it, matchedVar, true) ? 35 : 18;
-        score += varBase * Math.min(3.0, 1 + g.idf * 0.45);
-      }
-    }
+    const r = scoreGroupField(groups, it);
+    if (r.matchedCount === 0) continue;
 
-    if (matchedGroups === 0) continue;
-
-    if (matchedGroups === groups.length) score += 40;
+    let score = r.score + r.topicHits * 40;
+    if (r.matchedCount === groups.length) score += 40;
     if (it._judulLow.includes(q)) score += 60;
-    score += topicHits * 40;
-
     scored.push([score, it]);
   }
 
@@ -234,14 +470,185 @@ export function searchMasterKbli(query = "", kategori = "", limit = 25, allowedC
   }));
 }
 
-export function getKeywordHint(text) {
-  const upper = String(text || "").toUpperCase();
-  for (const [keywords, code, reason] of KEYWORD_KBLI_HINTS) {
-    if (keywords.some((kw) => upper.includes(kw))) {
-      const rec = getMasterKbliItem(code);
-      if (rec) {
-        return { kode: code, kategori: rec.kategori, judul: rec.judul, reason };
+/**
+ * Multi-field KBLI recommender scoring Judul/Nama Usaha + Kegiatan Utama + Rincian Produk
+ * against KBLI 2025 judul & positive deskripsi, respecting allowedCats and action intent.
+ */
+export function searchMasterKbliMulti(
+  fields = {},
+  { allowedCats = null, extraCodes = [], rankPriors = null, candidateCodesOnly = false, limit = 10 } = {}
+) {
+  const index = ensureIndex();
+  const { items, byCode } = index;
+
+  const nama = String(fields.nama || "").trim();
+  const kegiatan = String(fields.kegiatan || "").trim();
+  const produk = String(fields.produk || "").trim();
+
+  const kegGroups = buildTokenGroups(kegiatan, index);
+  const prodGroups = buildTokenGroups(produk, index);
+  const namaGroups = buildTokenGroups(nama, index);
+
+  const allowedSet = Array.isArray(allowedCats) && allowedCats.length > 0 ? new Set(allowedCats) : null;
+  const candIdxs = candidateCodesOnly
+    ? new Set()
+    : gatherCandidateIndices([...kegGroups, ...prodGroups, ...namaGroups], index, false);
+
+  if (Array.isArray(extraCodes)) {
+    for (const rawCode of extraCodes) {
+      const code = normalizeKbli(rawCode);
+      const it = byCode.get(code);
+      if (it) candIdxs.add(it._idx);
+    }
+  }
+
+  const kegLow = tokenizeText(`${kegiatan} ${nama}`).join(" ");
+  const fullLow = tokenizeText(`${kegiatan} ${nama} ${produk}`).join(" ");
+  const hasTrade = TRADE_VERB_RE.test(kegLow);
+  const hasMake = MAKE_VERB_RE.test(kegLow);
+  const hasService = SERVICE_VERB_RE.test(kegLow);
+  const prefKat = inferPreferredCategory(`${kegiatan} ${nama} ${produk}`, "", allowedCats);
+
+  const hasEduCue = /\b(pendidikan|sekolah|madrasah|pesantren|belajar|mengajar|kursus|pelatihan|bimbel|les|tk|paud|sd|smp|sma|sertifikasi|tutor|ngaji|mengaji|pengajian|tpq|tpa)\b/.test(fullLow);
+  const hasMiningCue = /\b(tambang|pertambangan|galian|batubara|nikel|timah|bijih|pasir|kerikil|kuari|mineral|kapur)\b/.test(fullLow);
+  const hasConstCue = /\b(konstruksi|bangunan|gedung|kontraktor|proyek|renovasi|pemasangan|instalasi|tukang|jembatan|jalan|irigasi|saluran|pengeboran)\b/.test(fullLow);
+  const hasGovCue = /\b(pemerintah|pemerintahan|desa|kelurahan|kecamatan|kementerian|dinas|pertahanan|polri|tni)\b/.test(fullLow);
+
+  const hasKegTopic = kegGroups.some((g) => !GENERIC_ACTION_TERMS.has(g.primary));
+  const hasProdTopic = prodGroups.some((g) => !GENERIC_ACTION_TERMS.has(g.primary));
+  const priorMap = rankPriors instanceof Map ? rankPriors : new Map();
+
+  const scored = [];
+  for (const idx of candIdxs) {
+    const it = items[idx];
+    if (allowedSet && !allowedSet.has(it.kategori)) continue;
+
+    const kegRes = kegGroups.length ? scoreGroupField(kegGroups, it) : { score: 0, topicHits: 0, matchedCount: 0, matchedTerms: [] };
+    const prodRes = prodGroups.length ? scoreGroupField(prodGroups, it) : { score: 0, topicHits: 0, matchedCount: 0, matchedTerms: [] };
+    const namaRes = namaGroups.length ? scoreGroupField(namaGroups, it) : { score: 0, topicHits: 0, matchedCount: 0, matchedTerms: [] };
+
+    const totalTopicHits = kegRes.topicHits + prodRes.topicHits + namaRes.topicHits;
+    const fieldsCovered =
+      (kegRes.topicHits > 0 ? 1 : 0) +
+      (prodRes.topicHits > 0 ? 1 : 0) +
+      (namaRes.topicHits > 0 ? 1 : 0);
+
+    let totalScore = kegRes.score * 2.1 + prodRes.score * 1.35 + namaRes.score * 1.05;
+
+    // Cross-field synergy: strongly reward candidates backed by BOTH activity & details/name
+    if (fieldsCovered >= 2) {
+      totalScore += (fieldsCovered - 1) * 115;
+    } else if (hasKegTopic && hasProdTopic && kegRes.topicHits === 0 && namaRes.topicHits === 0 && prodRes.topicHits > 0) {
+      // Guard against single-field traps (e.g. matching only "novel, cerpen" while ignoring "Jasa tugas kuliah" + "PRIN")
+      totalScore *= 0.45;
+    }
+
+    const prior = priorMap.get(it.kode) || 0;
+    const inSaranList = prior > 0;
+
+    // Hard domain-cue guard for external Master candidates (non-GenAI) in highly specific sectors
+    if (!inSaranList) {
+      const canSkipSector = !allowedSet || allowedSet.size > 1;
+      if (canSkipSector) {
+        if (it.kategori === "Q" && !hasEduCue) continue;
+        if (it.kategori === "B" && !hasMiningCue) continue;
+        if (it.kategori === "F" && !hasConstCue) continue;
+        if ((it.kategori === "P" || it.kategori === "U" || it.kategori === "V") && !hasGovCue) continue;
       }
+    }
+
+    // Sector-intent alignment & out-of-sector guardrails
+    if (prefKat && it.kategori === prefKat) {
+      totalScore += 135;
+    }
+    if (hasTrade && !hasMake && it.kategori === "C" && (!allowedSet || allowedSet.has("G"))) {
+      totalScore -= 170;
+    }
+    if (hasMake && !hasTrade && (it.kategori === "I" || it.kategori === "G") && (!allowedSet || allowedSet.has("C"))) {
+      totalScore -= 150;
+    }
+    if (hasService && !hasMake && !hasTrade && it.kategori === "C" && !/\b(cetak|percetakan|sablon)\b/.test(kegLow)) {
+      totalScore -= 60;
+    }
+    if (
+      (it._judulLow.startsWith("industri mesin") || it._judulLow.includes("industri peralatan")) &&
+      !/\b(mesin|pabrik|manufaktur)\b/.test(fullLow)
+    ) {
+      totalScore -= 260;
+    }
+    if (hasService && !/\b(masak|catering|katering|boga|makanan|makan|minum|nasi|kue|warung|kedai)\b/.test(kegLow) && it.kategori === "I") {
+      totalScore -= 120;
+    }
+    if (
+      it._judulLow.includes("intermediasi") &&
+      !/\b(intermediasi|platform|aplikasi|online|daring|afiliasi|makelar|broker|perantara)\b/.test(fullLow)
+    ) {
+      totalScore -= 95;
+    }
+
+    totalScore += prior;
+
+    if (totalTopicHits === 0 && prior === 0 && totalScore <= 0) continue;
+
+    scored.push({
+      item: it,
+      score: totalScore,
+      totalTopicHits,
+      fieldsCovered,
+      kegHits: kegRes.topicHits,
+      prodHits: prodRes.topicHits,
+      namaHits: namaRes.topicHits,
+      matchedTerms: [...new Set([...kegRes.matchedTerms, ...prodRes.matchedTerms, ...namaRes.matchedTerms])],
+    });
+  }
+
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.fieldsCovered - a.fieldsCovered ||
+      b.totalTopicHits - a.totalTopicHits ||
+      a.item.kode.localeCompare(b.item.kode)
+  );
+
+  return scored.slice(0, limit).map((x) => ({
+    kode: x.item.kode,
+    kategori: x.item.kategori,
+    judul: x.item.judul,
+    deskripsi: x.item.deskripsi,
+    score: Math.round(x.score),
+    fieldsCovered: x.fieldsCovered,
+    kegHits: x.kegHits,
+    prodHits: x.prodHits,
+    namaHits: x.namaHits,
+    matchedTerms: x.matchedTerms,
+  }));
+}
+
+export function getKeywordHint(text, allowedCats = null) {
+  const upper = String(text || "").toUpperCase();
+  const low = tokenizeText(text).join(" ");
+  const isTrade = TRADE_VERB_RE.test(low);
+  const isMake = MAKE_VERB_RE.test(low);
+  const allowedSet = Array.isArray(allowedCats) && allowedCats.length > 0 ? new Set(allowedCats) : null;
+
+  for (const [keywords, primaryCode, primaryReason, altCode, altReason] of KEYWORD_KBLI_HINTS) {
+    if (!keywords.some((kw) => upper.includes(kw))) continue;
+
+    const primaryRec = getMasterKbliItem(primaryCode);
+    const altRec = altCode ? getMasterKbliItem(altCode) : null;
+
+    // Pick alternate trade/service code when pure trade verb conflicts with C or primary violates allowedCats
+    const primaryAllowed = primaryRec && (!allowedSet || allowedSet.has(primaryRec.kategori));
+    const altAllowed = altRec && (!allowedSet || allowedSet.has(altRec.kategori));
+
+    if (altAllowed && (isTrade && !isMake && primaryRec?.kategori === "C")) {
+      return { kode: altRec.kode, kategori: altRec.kategori, judul: altRec.judul, reason: altReason || altRec.judul };
+    }
+    if (primaryAllowed) {
+      return { kode: primaryRec.kode, kategori: primaryRec.kategori, judul: primaryRec.judul, reason: primaryReason };
+    }
+    if (altAllowed) {
+      return { kode: altRec.kode, kategori: altRec.kategori, judul: altRec.judul, reason: altReason || primaryReason };
     }
   }
   return null;

@@ -1,9 +1,14 @@
-/** Browser-side KBLI 3206.xlsx parser, analyzer, and ExcelJS exporter. */
+/** Browser-side KBLI 3206.xlsx parser, multi-field analyzer, and ExcelJS exporter. */
 
 import ExcelJS from "exceljs";
 import { SATKER_NAME } from "./constants.js";
 import { normalizeCategory, normalizeKbli, routeKbliToPjkSheet, unwrapCell } from "./common.js";
-import { getKeywordHint, getMasterKbliItem, searchMasterKbli } from "./kbliMaster.js";
+import {
+  getKeywordHint,
+  getMasterKbliItem,
+  searchMasterKbli,
+  searchMasterKbliMulti,
+} from "./kbliMaster.js";
 
 function parseRule13bAllowed(ketError) {
   const txt = String(ketError || "");
@@ -14,18 +19,7 @@ function parseRule13bAllowed(ketError) {
   return [];
 }
 
-function scoreTextOverlap(queryText, masterItem) {
-  if (!masterItem) return 0;
-  const stop = new Set(["dan", "yang", "untuk", "usaha", "jasa", "lainnya"]);
-  const tokens = new Set(
-    (String(queryText || "").toLowerCase().match(/[a-z0-9]{3,}/g) || []).filter((t) => !stop.has(t))
-  );
-  if (tokens.size === 0) return 0;
-  const target = `${masterItem.judul} ${masterItem.deskripsi}`.toLowerCase();
-  let count = 0;
-  for (const tok of tokens) if (target.includes(tok)) count += 1;
-  return count;
-}
+const GENAI_RANK_PRIORS = [260, 140, 95, 65, 45];
 
 export async function parseKbliWorkbook(arrayBuffer) {
   const wb = new ExcelJS.Workbook();
@@ -89,7 +83,7 @@ export async function parseKbliWorkbook(arrayBuffer) {
     const isInvalidAsal = !kbliAsal || kbliAsal === "99999" || !asalMaster;
     const allowedCats = parseRule13bAllowed(ketError);
     const combinedText = `${namaUsaha} ${namaKomersial} ${kegiatan} ${produk}`;
-    const kwHint = getKeywordHint(combinedText);
+    const kwHint = getKeywordHint(combinedText, allowedCats);
     const s1 = saranList[0] || null;
 
     let recTier = "NEEDS_REVIEW";
@@ -107,44 +101,92 @@ export async function parseKbliWorkbook(arrayBuffer) {
       recKbli = kwHint.kode;
       recKat = kwHint.kategori;
       recReason = `Cocok kata kunci usaha (${kwHint.reason}).`;
-    } else if (s1 && getMasterKbliItem(s1.kode)) {
-      const s1Master = getMasterKbliItem(s1.kode);
-      const s1Kat = s1Master.kategori;
-      const overlap = scoreTextOverlap(combinedText, s1Master);
-      if (allowedCats.length > 0 && allowedCats.includes(s1Kat)) {
-        recTier = overlap >= 1 ? "HIGH_SUGGEST" : "SUGGEST_13B";
-        recKbli = s1.kode;
-        recKat = s1Kat;
-        recReason = `Usulan ${s1.kode} selaras dengan kategori yang diperbolehkan (${allowedCats.join("/")}).`;
-      } else if (allowedCats.length === 0 && overlap >= 2) {
-        recTier = "HIGH_SUGGEST";
-        recKbli = s1.kode;
-        recKat = s1Kat;
-        recReason = `Usulan ${s1.kode} cocok dengan uraian kegiatan & produk.`;
-      } else {
-        recTier = "NEEDS_REVIEW";
-        recKbli = s1.kode;
-        recKat = s1Kat;
-        recReason = s1Master.judul || s1.judul || "";
-      }
     } else {
-      const textQuery = `${kegiatan} ${produk}`.trim() || namaUsaha;
-      const fallbackHits = textQuery
-        ? searchMasterKbli(textQuery, allowedCats.length === 1 ? allowedCats[0] : "", 1, allowedCats)
-        : [];
-      if (fallbackHits.length > 0) {
-        recTier = isInvalidAsal ? "INVALID_ASAL" : "NEEDS_REVIEW";
-        recKbli = fallbackHits[0].kode;
-        recKat = fallbackHits[0].kategori;
-        recReason = fallbackHits[0].judul || "";
-      } else if (isInvalidAsal) {
-        recTier = "INVALID_ASAL";
-        recReason = `Kode awal tidak valid (${kbliAsalRaw || "kosong"}), pilih kode KBLI yang sesuai.`;
+      const rankPriors = new Map();
+      const extraCodes = [];
+      saranList.forEach((s, idx) => {
+        if (!s.kode) return;
+        extraCodes.push(s.kode);
+        rankPriors.set(s.kode, GENAI_RANK_PRIORS[idx] ?? 2);
+      });
+      if (!isInvalidAsal && jenisError !== "LAYER_3" && (allowedCats.length === 0 || allowedCats.includes(katAsal))) {
+        extraCodes.push(kbliAsal);
+      }
+
+      const fieldInput = { nama: `${namaUsaha} ${namaKomersial}`, kegiatan, produk };
+      // Stage 2: Score Provinsi Top-5 candidates across Judul/Nama, Kegiatan & Rincian/Produk (filtered by allowedCats)
+      const saranHits = searchMasterKbliMulti(fieldInput, {
+        allowedCats,
+        extraCodes,
+        rankPriors,
+        candidateCodesOnly: true,
+        limit: 3,
+      });
+      let best = saranHits[0] || null;
+
+      // Stage 3: Full Master KBLI 2025 fallback when all GenAI candidates violate allowedCats or miss kegiatan/nama
+      const weakBest = !best || (best.kegHits === 0 && best.namaHits === 0);
+      if (weakBest) {
+        const masterHits = searchMasterKbliMulti(fieldInput, {
+          allowedCats,
+          extraCodes,
+          rankPriors,
+          candidateCodesOnly: false,
+          limit: 3,
+        });
+        const masterBest = masterHits[0] || null;
+        if (!best && masterBest) {
+          best = masterBest;
+        } else if (
+          masterBest &&
+          best &&
+          masterBest.kode !== best.kode &&
+          masterBest.score > best.score &&
+          (masterBest.fieldsCovered >= 2 || (masterBest.kegHits >= 1 && masterBest.score > best.score + 120))
+        ) {
+          best = masterBest;
+        }
+      }
+
+      if (best) {
+        recKbli = best.kode;
+        recKat = best.kategori;
+        const strongMatch = best.fieldsCovered >= 2 || (best.kegHits >= 1 && best.prodHits >= 1) || best.score >= 420;
+
+        if (isInvalidAsal) {
+          recTier = "INVALID_ASAL";
+        } else if (allowedCats.length > 0 && allowedCats.includes(best.kategori)) {
+          recTier = strongMatch || best.totalTopicHits >= 1 ? "HIGH_SUGGEST" : "SUGGEST_13B";
+        } else if (allowedCats.length === 0 && strongMatch) {
+          recTier = "HIGH_SUGGEST";
+        } else {
+          recTier = "NEEDS_REVIEW";
+        }
+
+        if (best.matchedTerms?.length > 0) {
+          recReason = `Cocok rincian (${best.matchedTerms.slice(0, 4).join(", ")}) pada ${best.judul}`;
+        } else if (allowedCats.length > 0) {
+          recReason = `Usulan ${best.kode} selaras dengan kategori diperbolehkan (${allowedCats.join("/")}).`;
+        } else {
+          recReason = best.judul || "";
+        }
+      } else {
+        const fallbackHits = searchMasterKbli("", allowedCats.length === 1 ? allowedCats[0] : "", 1, allowedCats);
+        if (fallbackHits.length > 0) {
+          recTier = isInvalidAsal ? "INVALID_ASAL" : "NEEDS_REVIEW";
+          recKbli = fallbackHits[0].kode;
+          recKat = fallbackHits[0].kategori;
+          recReason = fallbackHits[0].judul || "";
+        } else if (isInvalidAsal) {
+          recTier = "INVALID_ASAL";
+          recReason = `Kode awal tidak valid (${kbliAsalRaw || "kosong"}), pilih kode KBLI yang sesuai.`;
+        }
       }
     }
 
     const recMaster = recKbli ? getMasterKbliItem(recKbli) : null;
     const recJudul = recMaster ? recMaster.judul : s1 && s1.kode === recKbli ? s1.judul : "";
+    const recDeskripsi = recMaster ? recMaster.deskripsi : "";
 
     const routing = routeKbliToPjkSheet(recKat || katAsal, recKbli || kbliAsal);
 
@@ -188,6 +230,7 @@ export async function parseKbliWorkbook(arrayBuffer) {
       rec_kategori: recKat,
       rec_kbli: recKbli,
       rec_judul: recJudul,
+      rec_deskripsi: recDeskripsi,
       rec_reason: recReason,
       suggested_pjk_sheet: routing.sheet,
       routing_warning: routing.warning,
