@@ -1,0 +1,20 @@
+# Dependencies & Build
+node_modules/
+.next/
+out/
+dist/
+
+# Environment & Secrets
+.env
+.env*.local
+
+# CRITICAL BPS DATA PROTECTION: Never push microdata Excel files, reference duplicates, or checkpoints
+/data/
+*.xlsx
+*.xls
+*.csv
+
+# Legacy Python v1 backend (unused in Next.js / Vercel)
+/backend/
+*.pyc
+*.log

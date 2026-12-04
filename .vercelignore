@@ -1,0 +1,10 @@
+# Never upload local microdata Excels, checkpoints, or local Python backend to Vercel
+data/input/
+data/checkpoints/
+data/exports/
+backend/
+*.xlsx
+*.xls
+*.csv
+.env.local
+START_DASHBOARD.bat

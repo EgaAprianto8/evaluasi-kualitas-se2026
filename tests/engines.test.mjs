@@ -1,0 +1,288 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import ExcelJS from "exceljs";
+
+import { normalizeKbli, routeKbliToPjkSheet } from "../src/lib/engines/common.js";
+import { inferPreferredCategory, searchMasterKbli } from "../src/lib/engines/kbliMaster.js";
+import { parseKbliWorkbook, exportVerifiedKbliBuffer } from "../src/lib/engines/kbliEngine.js";
+import { parseNtbWorkbook, parseEkstrimWorkbook, simulateHealthyFix } from "../src/lib/engines/ntbEkstrimEngine.js";
+import { parseIpasWorkbook, exportIpasBuffer } from "../src/lib/engines/ipasEngine.js";
+import { parseDashboardWorkbook } from "../src/lib/engines/dashboardEngine.js";
+import { parseKonfirmasiWorkbook, exportKonfirmasiBuffer } from "../src/lib/engines/konfirmasiEngine.js";
+import { createSessionToken, verifyCredentials, verifySessionToken } from "../src/lib/auth.js";
+import { buildCheckpointPayload, smartMergeCheckpoint } from "../src/lib/engines/checkpointUtils.js";
+
+const INPUT_DIR = path.resolve("data/input");
+
+test("Normalization and PJK routing match BPS 3206 rules", () => {
+  assert.equal(normalizeKbli(2402), "02402");
+  assert.equal(normalizeKbli("1111.0"), "01111");
+  assert.equal(routeKbliToPjkSheet("A", "01111").sheet, "A");
+  assert.equal(routeKbliToPjkSheet("G", "47212").sheet, "G,H");
+  assert.equal(routeKbliToPjkSheet("R", "88906").sheet, "M,N,O,Q, R(86,88906-88907)");
+  assert.equal(routeKbliToPjkSheet("R", "88905").sheet, "R(87,88101-88905),T(94)");
+  assert.equal(routeKbliToPjkSheet("T", "95320").sheet, "I,J,K,L,S,T(95)");
+});
+
+test("Simulator swaps category G and keeps healthy ratios", () => {
+  const simG = simulateHealthyFix({
+    kategori: "G",
+    kbli_akhir: "47111",
+    pendapatan_utama_tahun: 50000000,
+    biaya_produksi_tahun: 35000000,
+    biaya_pembelian_tahun: 0,
+    biaya_operasional_tahun: 2000000,
+    biaya_upah_tahun: 5000000,
+  });
+  assert.ok(simG.biaya_pembelian_tahun > simG.biaya_produksi_tahun);
+  assert.ok(simG.total_pendapatan_tahun > simG.total_pengeluaran_tahun);
+  assert.ok(typeof simG.audit.ratio_ntb === "number" && simG.audit.ref_min > 0 && simG.audit.ref_max >= simG.audit.ref_min);
+  assert.ok(simG.audit.ratio_cogs >= 0.55 && simG.audit.ratio_cogs <= 0.9);
+  assert.equal(simG.audit.issues.length, 0);
+
+  // High-NTB Kat G (zero ops/prod) keeps healthy NTB, COGS, and Asset ratios
+  const simHighG = simulateHealthyFix({
+    kategori: "G",
+    kbli_akhir: "47833",
+    pendapatan_utama_tahun: 20000000,
+    biaya_produksi_tahun: 12000000,
+    biaya_pembelian_tahun: 0,
+    biaya_operasional_tahun: 0,
+    biaya_upah_tahun: 0,
+  });
+  assert.equal(simHighG.audit.issues.length, 0);
+  assert.ok(simHighG.audit.ratio_ntb >= simHighG.audit.ref_min - 0.05 && simHighG.audit.ratio_ntb <= simHighG.audit.ref_max + 0.05);
+  assert.ok(simHighG.audit.ratio_aset >= 0.2 && simHighG.audit.ratio_aset <= 0.4);
+
+  // MBG 56290 Anomali #4: only Pendapatan Utama moves, expenses stay untouched, ratio_mbg in [1.15, 1.20]
+  const simMbg = simulateHealthyFix({
+    kategori: "I",
+    kbli_akhir: "56290",
+    pendapatan_utama_tahun: 100000000,
+    biaya_upah_tahun: 30000000,
+    biaya_produksi_tahun: 90000000,
+    biaya_operasional_tahun: 15000000,
+    total_aset_tahun: 25000000,
+  });
+  assert.equal(simMbg.biaya_produksi_tahun, 90000000);
+  assert.equal(simMbg.total_aset_tahun, 25000000);
+  assert.ok(simMbg.audit.is_mbg);
+  assert.ok(simMbg.audit.ratio_mbg >= 1.15 && simMbg.audit.ratio_mbg <= 1.2);
+  assert.equal(simMbg.audit.issues.length, 0);
+
+  // Non-G duplicate beli + all-zero worker scaling + Special Kat H
+  const simDupF = simulateHealthyFix({
+    kategori: "F",
+    kbli_akhir: "43212",
+    pendapatan_utama_tahun: 4766282195,
+    biaya_upah_tahun: 187436220,
+    biaya_produksi_tahun: 4033870612,
+    biaya_pembelian_tahun: 4003870612,
+    biaya_operasional_tahun: 24266896,
+    total_aset_tahun: 2104231341,
+  });
+  assert.equal(simDupF.biaya_pembelian_tahun, 0);
+  assert.equal(simDupF.audit.issues.length, 0);
+
+  const simZero = simulateHealthyFix({ kategori: "C", kbli_akhir: "18202", total_tk_jk: 2, total_aset_tahun: 1000000 });
+  assert.equal(simZero.audit.issues.length, 0);
+
+  const simH = simulateHealthyFix({
+    kategori: "H",
+    kbli_akhir: "52104",
+    pendapatan_utama_tahun: 3236792429,
+    biaya_upah_tahun: 155250000,
+    biaya_produksi_tahun: 2125600147,
+    biaya_pembelian_tahun: 2125600147,
+    biaya_operasional_tahun: 330875230,
+    total_aset_tahun: 1979322338,
+  });
+  assert.ok(simH.audit.is_special);
+  assert.equal(simH.audit.issues.length, 0);
+});
+
+test("Real 3206 Excel files parse and export cleanly in browser engine (if local files exist)", async () => {
+  if (!fs.existsSync(path.join(INPUT_DIR, "3206.xlsx"))) return;
+
+  const kbliBuf = fs.readFileSync(path.join(INPUT_DIR, "3206.xlsx"));
+  const kRes = await parseKbliWorkbook(kbliBuf);
+  assert.equal(kRes.summary.total, 4893);
+  assert.equal(kRes.records.filter((r) => !r.rec_kbli).length, 0);
+  const withRec = kRes.records.find((r) => r.rec_kbli);
+  assert.ok(withRec && withRec.rec_judul && !withRec.rec_judul.includes("Perlu dicek"));
+
+  assert.equal(inferPreferredCategory("Penjualan oksigen", "G", []), "G");
+  const allOks = searchMasterKbli("penjualan oksigen", "", 10);
+  assert.ok(allOks.some((x) => x.kode === "20112") && !allOks.slice(0, 3).some((x) => x.kode === "82200"));
+  const gOks = searchMasterKbli("penjualan oksigen", "G", 10);
+  assert.ok(gOks.length > 0 && gOks.every((x) => x.kategori === "G") && gOks.some((x) => x.kode === "47779"));
+  const byCode = searchMasterKbli("4777", "G", 10);
+  assert.ok(byCode.some((x) => x.kode === "47779"));
+
+  const ntbBuf = fs.readFileSync(path.join(INPUT_DIR, "3206_Tabulasi_KBLI_5_Digit_dan_Rincian_Keuangan_SQL_Script_202612030724.xlsx"));
+  const nRes = await parseNtbWorkbook(ntbBuf);
+  assert.equal(nRes.summary.total_kbli, 954);
+  assert.equal(nRes.summary.ntb_minus_count, 64);
+  const k46323 = nRes.items.find((x) => x.kbli === "46323");
+  assert.ok(k46323.flags.includes("KEMBAR_PROD_BELI"));
+  assert.equal(k46323.ntb_per_tk, -18273533740.5);
+
+  const eksBuf = fs.readFileSync(path.join(INPUT_DIR, "Data_Ekstrim.xlsx"));
+  const eRes = await parseEkstrimWorkbook(eksBuf);
+  assert.equal(eRes.summary.total_3206, 3);
+  const bengkel = eRes.records.find((r) => r.nama_usaha.includes("BINTANG JAYA"));
+  assert.ok(bengkel);
+  assert.equal(bengkel.total_tk_jk, 4000000);
+  const rsud = eRes.records.find((r) => r.kbli_akhir === "86101");
+  assert.ok(rsud && rsud.nama_usaha.includes("RUMAH SAKIT UMUM DAERAH") && rsud.ub_umkm === "UB");
+
+  for (const r of eRes.records) {
+    const sim = simulateHealthyFix(r);
+    assert.equal(sim.audit.issues.length, 0, `Data Ekstrim ${r.nama_usaha} should simulate cleanly`);
+  }
+  for (const r of nRes.items.filter((x) => x.kbli)) {
+    const sim = simulateHealthyFix({
+      kategori: r.kategori,
+      kbli_akhir: r.kbli,
+      total_tk_jk: r.total_tk,
+      pendapatan_utama_tahun: r.pendapatan_utama,
+      pendapatan_lain_tahun: r.pendapatan_lain,
+      biaya_upah_tahun: r.gaji,
+      biaya_produksi_tahun: r.biaya_produksi,
+      biaya_pembelian_tahun: r.biaya_pembelian,
+      biaya_operasional_tahun: r.operasional,
+      biaya_non_operasional_tahun: r.non_operasional,
+      total_aset_tahun: r.total_aset,
+    });
+    assert.equal(sim.audit.issues.length, 0, `NTB ${r.kbli} should simulate cleanly`);
+  }
+
+  const konfBuf = fs.readFileSync(path.join(INPUT_DIR, "3206_Konfirmasi_Data.xlsx"));
+  const cRes = await parseKonfirmasiWorkbook(konfBuf);
+  assert.equal(cRes.list_ub.length, 96);
+  assert.equal(cRes.list_umkm.length, 242);
+
+  const ipasBuf = fs.readFileSync(path.join(INPUT_DIR, "Permintaan_Eksplorasi_data_IPAS.xlsx"));
+  const iRes = await parseIpasWorkbook(ipasBuf);
+  assert.ok(iRes.existing.length >= 4);
+
+  const dashBuf = fs.readFileSync(path.join(INPUT_DIR, "PUBLIKASI__1._Sebaran_Usaha_Menurut_Status_Badan_Usaha__2026_Perbandingan_Kabupaten_Kota.xlsx"));
+  const dRes = await parseDashboardWorkbook(dashBuf, "Dashboard.xlsx");
+  assert.equal(dRes.row_3206.kode, "3206");
+  assert.equal(dRes.row_3278_kota.kode, "3278");
+
+  // Round-trip KBLI export leading zero preservation
+  const firstRec = kRes.records[0];
+  const expK = await exportVerifiedKbliBuffer(kbliBuf, kRes.records, {
+    [firstRec.row_key]: { status_verifikasi: "Sudah Verifikasi (Usulan)", kategori_final: "A", kbli_final: "02402" },
+  });
+  const wbKOut = new ExcelJS.Workbook();
+  await wbKOut.xlsx.load(expK.buffer);
+  assert.equal(wbKOut.getWorksheet("Sheet1").getCell(firstRec.excel_row, 28).value, "02402");
+
+  // Round-trip Konfirmasi Data export
+  const expC = await exportKonfirmasiBuffer(
+    konfBuf,
+    [
+      {
+        id: "t1",
+        kab_kota: "Kabupaten Tasikmalaya",
+        id_assignment: firstRec.assignment_id,
+        index_1: firstRec.index1,
+        nama_usaha: firstRec.nama_usaha,
+        ub_umkm: "UMKM",
+        variabel: "[Blok II] R13g. Kode KBLI",
+        deskripsi: "#DC_01: Tes pindah ke kategori A",
+        nilai_usulan: "02402",
+        tindak_lanjut: "Belum",
+        kategori: "A",
+        kbli: "02402",
+      },
+    ],
+    new Set(cRes.list_ub),
+    new Set(cRes.list_umkm)
+  );
+  assert.equal(expC.written_total, 1);
+  assert.equal(expC.written_by_sheet["A"], 1);
+  const wbCOut = new ExcelJS.Workbook();
+  await wbCOut.xlsx.load(expC.buffer);
+  assert.equal(wbCOut.getWorksheet("A").getCell("N3").value, "02402");
+  assert.equal(wbCOut.getWorksheet("G,H").getCell("G5").value, "7154f96d-e913-4a36-9087-f98e05805498");
+
+  // Round-trip IPAS export
+  const expI = await exportIpasBuffer(ipasBuf, [
+    { satker: "3206", deskripsi: "Cek 46323", variabel: "semua variabel", rule: "kbli_akhir = '46323'" },
+  ]);
+  assert.equal(expI.appended, 1);
+});
+
+test("Single-account auth fails closed when unconfigured and signs valid JWT tokens", async () => {
+  const prevUser = process.env.AUTH_USER;
+  const prevPass = process.env.AUTH_PASSWORD;
+  const prevHash = process.env.AUTH_PASSWORD_HASH;
+  const prevSec = process.env.AUTH_SECRET;
+
+  delete process.env.AUTH_PASSWORD;
+  delete process.env.AUTH_PASSWORD_HASH;
+  delete process.env.AUTH_SECRET;
+  const unconf = await verifyCredentials("bps3206", "anything");
+  assert.equal(unconf.ok, false);
+  assert.equal(unconf.reason, "MISSING_CONFIG");
+
+  process.env.AUTH_USER = "bps3206";
+  process.env.AUTH_PASSWORD = "TestPassword3206";
+  process.env.AUTH_SECRET = "super_secret_key_for_3206_testing_only";
+
+  const bad = await verifyCredentials("bps3206", "wrong");
+  assert.equal(bad.ok, false);
+  const badUser = await verifyCredentials("admin", "TestPassword3206");
+  assert.equal(badUser.ok, false);
+
+  const ok = await verifyCredentials("bps3206", "TestPassword3206");
+  assert.equal(ok.ok, true);
+  assert.equal(ok.user, "bps3206");
+
+  const token = await createSessionToken("bps3206");
+  const parsed = await verifySessionToken(token);
+  assert.equal(parsed.user, "bps3206");
+  assert.equal(await verifySessionToken("tampered.jwt.token"), null);
+
+  process.env.AUTH_USER = prevUser;
+  process.env.AUTH_PASSWORD = prevPass;
+  process.env.AUTH_PASSWORD_HASH = prevHash;
+  process.env.AUTH_SECRET = prevSec;
+});
+
+test("Checkpoint payload builds and smart-merges cleanly without duplicating verified rows", () => {
+  const payload = buildCheckpointPayload({
+    kbliDecisions: {
+      "a|1": { kbli_final: "02402", kategori_final: "A" },
+      "b|1": { kbli_final: "14120", kategori_final: "C" },
+    },
+    konfirmasiDrafts: [
+      { id: "d1", source: "kbli", source_key: "a|1", id_assignment: "a", variabel: "[Blok II] R13g. Kode KBLI" },
+    ],
+    ipasDrafts: [{ id: "i1", satker: "3206", rule: "kbli_akhir = '46323'" }],
+  });
+
+  const kbliByKey = new Map([
+    ["a|1", { row_key: "a|1", kbli_final_excel: "", status_excel: "Belum Verifikasi" }],
+    ["b|1", { row_key: "b|1", kbli_final_excel: "14120", status_excel: "Sudah Verifikasi" }],
+  ]);
+
+  const merged = smartMergeCheckpoint({
+    payload,
+    mode: "merge",
+    kbliByKey,
+    konfirmasiExistingKeys: new Set(),
+    ipasExisting: [],
+    currentState: {},
+  });
+
+  assert.equal(merged.stats.restored_kbli, 1);
+  assert.equal(merged.stats.skipped_already_excel, 1);
+  assert.equal(merged.stats.restored_konfirmasi, 1);
+  assert.equal(merged.stats.restored_ipas, 1);
+});
