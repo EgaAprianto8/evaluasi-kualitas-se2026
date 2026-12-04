@@ -1,4 +1,4 @@
-# Never upload local microdata Excels, checkpoints, or local Python backend to Vercel
+# Never upload local microdata Excels, checkpoints, AI configs, or local Python backend to Vercel
 data/input/
 data/checkpoints/
 data/exports/
@@ -6,5 +6,19 @@ backend/
 *.xlsx
 *.xls
 *.csv
-.env.local
+checkpoint_*.json
+.env*
+!.env.example
+.gemini/
+.claude/
+.cursor/
+.codex/
+.windsurf/
+.agent/
+.agents/
+.ai/
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+CODEX.md
 START_DASHBOARD.bat

@@ -6,13 +6,42 @@ dist/
 
 # Environment & Secrets
 .env
-.env*.local
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+
+# AI Assistant, Agent & Editor Configs
+.gemini/
+.claude/
+.cursor/
+.cursorrules
+.codex/
+.windsurf/
+.windsurfrules
+.agent/
+.agents/
+.aider*
+.copilot/
+.ai/
+.github/copilot-instructions.md
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+CODEX.md
+*.ai.md
+.mcp.json
+mcp_config.json
+scratch/
 
 # CRITICAL BPS DATA PROTECTION: Never push microdata Excel files, reference duplicates, or checkpoints
 /data/
 *.xlsx
 *.xls
 *.csv
+checkpoint_*.json
 
 # Legacy Python v1 backend (unused in Next.js / Vercel)
 /backend/
