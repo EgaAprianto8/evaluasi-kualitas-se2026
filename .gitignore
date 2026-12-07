@@ -47,3 +47,4 @@ checkpoint_*.json
 /backend/
 *.pyc
 *.log
+.neon

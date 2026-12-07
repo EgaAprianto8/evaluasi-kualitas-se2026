@@ -19,6 +19,12 @@ import { parseDashboardWorkbook } from "../src/lib/engines/dashboardEngine.js";
 import { parseKonfirmasiWorkbook, exportKonfirmasiBuffer } from "../src/lib/engines/konfirmasiEngine.js";
 import { createSessionToken, verifyCredentials, verifySessionToken } from "../src/lib/auth.js";
 import { buildCheckpointPayload, smartMergeCheckpoint } from "../src/lib/engines/checkpointUtils.js";
+import {
+  filterDecisionsAgainstSourceDelta,
+  isValidSlot,
+  normalizeActorName,
+} from "../src/lib/syncState.js";
+import { fmtDraftNilai } from "../src/lib/formatters.js";
 
 const INPUT_DIR = path.resolve("data/input");
 
@@ -203,8 +209,10 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   const iRes = await parseIpasWorkbook(ipasBuf);
   assert.ok(iRes.existing.length >= 4);
 
-  const dashBuf = fs.readFileSync(path.join(INPUT_DIR, "PUBLIKASI__1._Sebaran_Usaha_Menurut_Status_Badan_Usaha__2026_Perbandingan_Kabupaten_Kota.xlsx"));
-  const dRes = await parseDashboardWorkbook(dashBuf, "Dashboard.xlsx");
+  const dashFileName = fs.readdirSync(INPUT_DIR).find((f) => detectInputKindByFilename(f) === "dashboard");
+  assert.ok(dashFileName, "Dashboard input workbook should exist in data/input");
+  const dashBuf = fs.readFileSync(path.join(INPUT_DIR, dashFileName));
+  const dRes = await parseDashboardWorkbook(dashBuf, dashFileName);
   assert.equal(dRes.row_3206.kode, "3206");
   assert.equal(dRes.row_3278_kota.kode, "3278");
 
@@ -228,7 +236,10 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   assert.equal(wsFilt.getCell(1, 1).value, "Assignment ID");
   assert.equal(wsFilt.getCell(2, 28).value, "02402");
 
-  // Round-trip Konfirmasi Data export
+  // Round-trip Konfirmasi Data export across multiple PJK sheets without overwriting existing rows
+  const ghStartRow = 3 + (cRes.existing_by_sheet["G,H"]?.length || 0);
+  const aStartRow = 3 + (cRes.existing_by_sheet["A"]?.length || 0);
+  assert.ok(bengkel.assignment_id);
   const expC = await exportKonfirmasiBuffer(
     konfBuf,
     [
@@ -246,16 +257,32 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
         kategori: "A",
         kbli: "02402",
       },
+      {
+        id: "t2",
+        kab_kota: "Kabupaten Tasikmalaya",
+        id_assignment: bengkel.assignment_id,
+        index_1: bengkel.index1,
+        nama_usaha: bengkel.nama_usaha,
+        ub_umkm: "UMKM",
+        variabel: "[Blok II] R24a1. Pekerja laki-laki",
+        deskripsi: "#DC_02: Konfirmasi tenaga kerja",
+        nilai_usulan: 2,
+        tindak_lanjut: "Belum",
+        kategori: "G",
+        kbli: bengkel.kbli_akhir || "45201",
+      },
     ],
     new Set(cRes.list_ub),
     new Set(cRes.list_umkm)
   );
-  assert.equal(expC.written_total, 1);
+  assert.equal(expC.written_total, 2);
   assert.equal(expC.written_by_sheet["A"], 1);
+  assert.equal(expC.written_by_sheet["G,H"], 1);
   const wbCOut = new ExcelJS.Workbook();
   await wbCOut.xlsx.load(expC.buffer);
-  assert.equal(wbCOut.getWorksheet("A").getCell("N3").value, "02402");
-  assert.equal(wbCOut.getWorksheet("G,H").getCell("G5").value, "7154f96d-e913-4a36-9087-f98e05805498");
+  assert.equal(wbCOut.getWorksheet("A").getCell(`N${aStartRow}`).value, "02402");
+  assert.equal(wbCOut.getWorksheet("G,H").getCell(`G${ghStartRow}`).value, bengkel.assignment_id);
+  assert.equal(wbCOut.getWorksheet("G,H").getCell(`N${ghStartRow}`).value, 2);
 
   // Round-trip IPAS export
   const expI = await exportIpasBuffer(ipasBuf, [
@@ -331,4 +358,45 @@ test("Checkpoint payload builds and smart-merges cleanly without duplicating ver
   assert.equal(merged.stats.skipped_already_excel, 1);
   assert.equal(merged.stats.restored_konfirmasi, 1);
   assert.equal(merged.stats.restored_ipas, 1);
+});
+
+test("Team actor naming, slot validation, and Neon portal delta pruning behave cleanly", () => {
+  assert.equal(normalizeActorName(""), "Tim 3206");
+  assert.equal(normalizeActorName("   "), "Tim 3206");
+  assert.equal(normalizeActorName("  Ega   Aprianto "), "Ega Aprianto");
+
+  assert.equal(isValidSlot("kbli"), true);
+  assert.equal(isValidSlot("konfirmasi"), true);
+  assert.equal(isValidSlot("unknown"), false);
+
+  const delta = filterDecisionsAgainstSourceDelta({
+    kbliDecisions: {
+      "row_done|1": { kbli_final: "02402" },
+      "row_open|2": { kbli_final: "47111" },
+    },
+    konfirmasiDrafts: [
+      { id: "d1", id_assignment: "A1", variabel: "[Blok II] R13g. Kode KBLI" },
+      { id: "d2", id_assignment: "A2", variabel: "[Blok II] R13g. Kode KBLI" },
+    ],
+    parsedKbli: {
+      records: [
+        { row_key: "row_done|1", kbli_final_excel: "02402", status_excel: "Sudah Verifikasi" },
+        { row_key: "row_open|2", kbli_final_excel: "", status_excel: "Belum Verifikasi" },
+      ],
+    },
+    parsedKonf: {
+      existing_keys: ["a1|[blok ii] r13g. kode kbli"],
+    },
+  });
+
+  assert.equal(delta.removedKbli, 1);
+  assert.equal(delta.removedKonfirmasi, 1);
+  assert.deepEqual(Object.keys(delta.kbliDecisions), ["row_open|2"]);
+  assert.equal(delta.konfirmasiDrafts.length, 1);
+  assert.equal(delta.konfirmasiDrafts[0].id, "d2");
+
+  assert.equal(fmtDraftNilai("[Blok II] R13g. Kode KBLI", "02402"), "KBLI 02402");
+  assert.equal(fmtDraftNilai("[Blok II] R27a. Pendapatan", 50000000), "Rp 50.000.000");
+  assert.equal(fmtDraftNilai("[Blok II] R24c1. Total pekerja", 4000000), "4.000.000 orang");
+  assert.equal(fmtDraftNilai("R13g", null), "-");
 });

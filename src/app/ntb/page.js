@@ -1,9 +1,21 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { Check, CheckCircle2, Edit3, Plus, Search, Upload } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Edit3,
+  Eye,
+  Info,
+  Plus,
+  Search,
+  Upload,
+} from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
+import { NTB_RATIO_RANGES } from "@/lib/engines/constants";
 import { fmtCompactRp, fmtPct, fmtRp, NTB_FLAG_LABEL } from "@/lib/formatters";
 import { getChangedSuggestionVars } from "@/lib/engines/ntbEkstrimEngine";
 import Badge from "@/components/Badge";
@@ -112,8 +124,8 @@ function RatioSummaryGrid({ audit, upahVal = 0 }) {
       </div>
       {isSpecial && (
         <p className="text-[11px] text-slate-600">
-          Catatan Sektor Khusus (<span className="font-mono font-semibold">N, S, L, T, J, H</span> / sub <span className="font-mono font-semibold">C16</span>):
-          nilai aset &amp; upah asli tetap dipertahankan selama usaha tidak mengalami NTB negatif/rugi.
+          Catatan Sektor Khusus (<span className="font-mono font-semibold">N, S, L, T, J, H</span> / sub{" "}
+          <span className="font-mono font-semibold">C16</span>): nilai aset &amp; upah asli tetap dipertahankan selama usaha tidak mengalami NTB negatif/rugi.
         </p>
       )}
     </div>
@@ -131,9 +143,19 @@ export default function NtbEkstrimPage() {
   } = useSession();
   const [subTab, setSubTab] = useState("ntb");
 
+  // Filter Tab 1: Rekap KBLI NTB
   const [ntbQ, setNtbQ] = useState("");
+  const [ntbKatFilter, setNtbKatFilter] = useState("");
+  const [ntbFlagFilter, setNtbFlagFilter] = useState("");
   const [onlyMinus, setOnlyMinus] = useState(true);
+  const [rekapDetail, setRekapDetail] = useState(null);
 
+  // Filter Tab 2: Per Usaha (Ekstrim & Balasan IPAS)
+  const [eksQ, setEksQ] = useState("");
+  const [eksKatFilter, setEksKatFilter] = useState("");
+  const [eksSourceFilter, setEksSourceFilter] = useState("");
+
+  // Modal edit saran per usaha (Tab 2)
   const [activeRec, setActiveRec] = useState(null);
   const [form, setForm] = useState(null);
   const [sendVars, setSendVars] = useState(["pendapatan_utama", "biaya_pembelian", "total_aset"]);
@@ -148,18 +170,60 @@ export default function NtbEkstrimPage() {
   }, []);
 
   const allNtbItems = summary?.datasets?.ntbItems || [];
-  const eksItems = summary?.datasets?.ekstrimRecords || [];
+  const allEksItems = summary?.datasets?.ekstrimRecords || [];
+  const ipasDrafts = summary?.datasets?.ipasDrafts || [];
+  const ipasExisting = summary?.datasets?.ipasExisting || [];
+
+  const queuedIpasRules = useMemo(() => {
+    const s = new Set();
+    for (const d of ipasDrafts) if (d?.rule) s.add(String(d.rule).trim());
+    for (const e of ipasExisting) if (e?.satker === "3206" && e?.rule) s.add(String(e.rule).trim());
+    return s;
+  }, [ipasDrafts, ipasExisting]);
+
+  const ntbCategoryOptions = useMemo(() => {
+    const map = new Map();
+    for (const it of allNtbItems) {
+      const cat = it.kategori || "";
+      if (!cat) continue;
+      map.set(cat, (map.get(cat) || 0) + 1);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [allNtbItems]);
 
   const ntbItems = useMemo(() => {
     const ql = ntbQ.trim().toLowerCase();
     return allNtbItems.filter((it) => {
       if (onlyMinus && it.ntb >= 0) return false;
+      if (ntbKatFilter && it.kategori !== ntbKatFilter) return false;
+      if (ntbFlagFilter === "IPAS_QUEUED" && !queuedIpasRules.has(String(it.ipas_rule || "").trim())) return false;
+      if (ntbFlagFilter === "IPAS_NOT_QUEUED" && queuedIpasRules.has(String(it.ipas_rule || "").trim())) return false;
+      if (
+        ntbFlagFilter &&
+        ntbFlagFilter !== "IPAS_QUEUED" &&
+        ntbFlagFilter !== "IPAS_NOT_QUEUED" &&
+        !(it.flags || []).includes(ntbFlagFilter)
+      ) {
+        return false;
+      }
       if (ql && !`${it.kbli} ${it.kategori} ${it.judul}`.toLowerCase().includes(ql)) return false;
       return true;
     });
-  }, [allNtbItems, ntbQ, onlyMinus]);
+  }, [allNtbItems, ntbQ, ntbKatFilter, ntbFlagFilter, onlyMinus, queuedIpasRules]);
 
-  // Hasil saran otomatis dihitung real-time setiap form terbuka atau angka diubah (tanpa klik tombol Hitung lagi)
+  const eksItems = useMemo(() => {
+    const ql = eksQ.trim().toLowerCase();
+    return allEksItems.filter((r) => {
+      if (eksKatFilter && r.kategori !== eksKatFilter) return false;
+      if (eksSourceFilter === "ipas" && !r.from_ipas) return false;
+      if (eksSourceFilter === "ekstrim" && r.from_ipas) return false;
+      if (ql && !`${r.nama_usaha} ${r.assignment_id} ${r.kbli_akhir} ${r.kategori}`.toLowerCase().includes(ql)) {
+        return false;
+      }
+      return true;
+    });
+  }, [allEksItems, eksQ, eksKatFilter, eksSourceFilter]);
+
   const simResult = useMemo(
     () => (form ? runEkstrimSimulation(form) : null),
     [form, runEkstrimSimulation]
@@ -168,13 +232,15 @@ export default function NtbEkstrimPage() {
   const handleRequestIpas = async (it) => {
     try {
       await addIpasDraft({
-        nama: "Tim 3206",
+        nama: summary?.actor_name || "Tim 3206",
         satker: "3206",
-        deskripsi: `Mencari daftar usaha KBLI ${it.kbli} (${it.judul || "-"}) — ${it.n_usaha} usaha, NTB Rp ${fmtRp(it.ntb)}`,
+        deskripsi: `Mencari daftar usaha KBLI ${it.kbli} (${it.judul || "-"}) — ${it.n_usaha} usaha, Total NTB Rp ${fmtRp(it.ntb)}`,
         variabel: "semua variabel",
-        rule: it.ipas_rule || `level_2_full_code = '3206' and kbli_akhir = '${it.kbli}'`,
+        rule:
+          it.ipas_rule ||
+          `Kab. Tasikmalaya (3206), KBLI ${it.kbli} — usaha yang perlu dicek rincian NTB-nya`,
       });
-      toast.success(`Permintaan data KBLI ${it.kbli} masuk ke menu Permintaan Data.`);
+      toast.success(`Permintaan daftar ${it.n_usaha} usaha KBLI ${it.kbli} masuk ke menu Permintaan Data (IPAS).`);
     } catch (err) {
       toast.error(err.message);
     }
@@ -183,12 +249,10 @@ export default function NtbEkstrimPage() {
   const openDetailFromBusiness = (rec) => {
     const autoSug = rec.suggestion || runEkstrimSimulation(rec);
     const defaultVars = getChangedSuggestionVars(rec, autoSug);
-    setActiveRec({ ...rec, _is_aggregate: false });
+    setActiveRec(rec);
     setSendVars(defaultVars);
     setRemarkCode("#DC_04");
-    setAlasan(
-      autoSug?.notes?.[0] || "Penyesuaian kewajaran data usaha"
-    );
+    setAlasan(autoSug?.notes?.[0] || "Penyesuaian kewajaran data usaha");
     setForm({
       kategori: rec.kategori || "G",
       kbli_akhir: rec.kbli_akhir || "",
@@ -204,39 +268,6 @@ export default function NtbEkstrimPage() {
     });
   };
 
-  const openDetailFromNtb = (it) => {
-    const payload = {
-      kategori: it.kategori || "G",
-      kbli_akhir: it.kbli || "",
-      total_tk_jk: Number(it.total_tk || 1),
-      pendapatan_utama_tahun: Number(it.pendapatan_utama || 0),
-      pendapatan_lain_tahun: Number(it.pendapatan_lain || 0),
-      biaya_upah_tahun: Number(it.gaji || 0),
-      biaya_produksi_tahun: Number(it.biaya_produksi || 0),
-      biaya_pembelian_tahun: Number(it.biaya_pembelian || 0),
-      biaya_operasional_tahun: Number(it.operasional || 0),
-      biaya_non_operasional_tahun: Number(it.non_operasional || 0),
-      total_aset_tahun: Number(it.total_aset || 0),
-    };
-    const autoSug = it.suggestion || runEkstrimSimulation(payload);
-    setActiveRec({
-      _is_aggregate: true,
-      row_key: `ntb_${it.kbli}`,
-      assignment_id: "",
-      index1: "",
-      code_identity: "",
-      nama_usaha: `Rekap KBLI ${it.kbli} — ${it.judul || "-"}`,
-      ub_umkm: "UMKM",
-      kategori: it.kategori || "G",
-      kbli_akhir: it.kbli || "",
-      suggested_pjk_sheet: it.suggested_pjk_sheet || "",
-    });
-    setSendVars(getChangedSuggestionVars(payload, autoSug));
-    setRemarkCode("#DC_04");
-    setAlasan(`Usulan kewajaran agregat KBLI ${it.kbli}`);
-    setForm(payload);
-  };
-
   const saveSuggestionToDraft = async (targetRec, sim, varKeys, remark, reasonText) => {
     const ubUmkm = targetRec.ub_umkm || "UMKM";
     const varMap = summary?.constants?.std_vars?.[ubUmkm] || {};
@@ -250,6 +281,16 @@ export default function NtbEkstrimPage() {
       total_pengeluaran: sim.total_pengeluaran_tahun,
       total_aset: sim.total_aset_tahun,
     };
+    const origValueLookup = {
+      pendapatan_utama: Number(targetRec.pendapatan_utama_tahun || 0),
+      total_pendapatan: Number(targetRec.total_pendapatan_tahun || 0),
+      biaya_produksi: Number(targetRec.biaya_produksi_tahun || 0),
+      biaya_pembelian: Number(targetRec.biaya_pembelian_tahun || 0),
+      biaya_operasional: Number(targetRec.biaya_operasional_tahun || 0),
+      upah: Number(targetRec.biaya_upah_tahun || 0),
+      total_pengeluaran: Number(targetRec.total_pengeluaran_tahun || 0),
+      total_aset: Number(targetRec.total_aset_tahun || 0),
+    };
 
     try {
       const batch = [];
@@ -258,7 +299,7 @@ export default function NtbEkstrimPage() {
         if (!stdName) continue;
         batch.push({
           id: `eks_${targetRec.row_key}_${vk}`,
-          source: targetRec._is_aggregate ? "ntb" : "ekstrim",
+          source: targetRec.from_ipas ? "ipas" : "ekstrim",
           source_key: targetRec.row_key,
           id_assignment: targetRec.assignment_id || "",
           index_1: targetRec.index1 || "",
@@ -267,6 +308,7 @@ export default function NtbEkstrimPage() {
           ub_umkm: ubUmkm,
           variabel: stdName,
           deskripsi: `${remark}: ${reasonText}`.trim(),
+          nilai_asal: origValueLookup[vk] ?? null,
           nilai_usulan: valueLookup[vk] ?? 0,
           tindak_lanjut: "Belum",
           keterangan: reasonText,
@@ -276,7 +318,7 @@ export default function NtbEkstrimPage() {
         });
       }
       if (batch.length > 0) await upsertKonfirmasiDraftsBatch(batch);
-      toast.success(`${batch.length} rincian usulan dimasukkan ke draft Hasil & Export.`);
+      toast.success(`${batch.length} rincian usulan dimasukkan ke Draft Konfirmasi Data.`);
       return true;
     } catch (err) {
       toast.error(err.message);
@@ -309,7 +351,7 @@ export default function NtbEkstrimPage() {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Nilai Minus &amp; Data Ekstrim</h1>
           <p className="mt-0.5 text-sm text-slate-500">
-            Saran angka usulan otomatis tersedia untuk setiap KBLI NTB minus maupun {eksItems.length} data ekstrim/IPAS.
+            Tahap 1: Cari KBLI NTB minus untuk dimintakan daftar usahanya (IPAS) → Tahap 2: Beri saran perbaikan per usaha.
           </p>
         </div>
 
@@ -321,7 +363,7 @@ export default function NtbEkstrimPage() {
               subTab === "ntb" ? "bg-orange-600 text-white" : "text-slate-600 hover:text-slate-900"
             }`}
           >
-            KBLI NTB Minus ({summary?.ntb?.ntb_minus_count || 0})
+            1. Rekap KBLI NTB Minus ({summary?.ntb?.ntb_minus_count || 0})
           </button>
           <button
             type="button"
@@ -330,32 +372,103 @@ export default function NtbEkstrimPage() {
               subTab === "ekstrim" ? "bg-orange-600 text-white" : "text-slate-600 hover:text-slate-900"
             }`}
           >
-            Data Ekstrim &amp; IPAS ({eksItems.length})
+            2. Per Usaha: Ekstrim &amp; IPAS ({allEksItems.length})
           </button>
+        </div>
+      </div>
+
+      {/* Penjelasan Jelas Tujuan & Output Halaman */}
+      <div className="grid grid-cols-1 gap-3 rounded-2xl border border-orange-200/80 bg-orange-50/50 p-4 text-xs md:grid-cols-2">
+        <div className="flex gap-2.5">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-orange-600" />
+          <div>
+            <div className="font-semibold text-slate-900">
+              Tujuan Tab 1 (Rekap KBLI NTB Minus): Cari Sumber Masalah Gabungan
+            </div>
+            <p className="mt-0.5 text-slate-600">
+              Angka pada tab ini adalah <b>total gabungan</b> dari sekian banyak usaha dalam 1 kode KBLI (kolom{" "}
+              <em>Banyaknya Usaha</em> menunjukkan jumlah usahanya). Karena belum ada nama &amp; ID masing-masing usaha,{" "}
+              <b>output Tab 1 adalah klik &quot;Minta Daftar (IPAS)&quot;</b> agar Tim IT Provinsi menarik daftar individu usaha di balik KBLI tersebut.
+            </p>
+          </div>
+        </div>
+        <div className="flex gap-2.5">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+          <div>
+            <div className="font-semibold text-slate-900">
+              Tujuan Tab 2 (Per Usaha: Ekstrim &amp; IPAS): Beri Saran &amp; Kirim ke Konfirmasi
+            </div>
+            <p className="mt-0.5 text-slate-600">
+              Setelah menerima file Excel balasan dari folder <b>Cek IPAS</b> (atau dari{" "}
+              <span className="font-mono">Data_Ekstrim.xlsx</span>), unggah di Tab 2. Baru di sini sistem memberi{" "}
+              <b>Saran Angka Wajar per masing-masing usaha</b> untuk dikirim ke Draft Konfirmasi Data.
+            </p>
+          </div>
         </div>
       </div>
 
       {subTab === "ntb" ? (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5">
-            <div className="relative min-w-[220px] flex-1">
+          <div className="grid grid-cols-1 gap-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 md:grid-cols-12">
+            <div className="relative md:col-span-5">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <input
                 type="text"
                 value={ntbQ}
                 onChange={(e) => setNtbQ(e.target.value)}
-                placeholder="Cari kode KBLI atau nama kegiatan..."
+                placeholder="Cari kode KBLI (mis. 46323) atau kegiatan usaha..."
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs outline-none focus:border-orange-500 focus:bg-white"
               />
             </div>
-            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+
+            <select
+              value={ntbKatFilter}
+              onChange={(e) => setNtbKatFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-3"
+            >
+              <option value="">Semua Kategori ({allNtbItems.length} KBLI)</option>
+              {ntbCategoryOptions.map(([cat, cnt]) => (
+                <option key={cat} value={cat}>
+                  Kategori {cat} — {NTB_RATIO_RANGES[cat]?.label?.slice(0, 28) || ""} ({cnt})
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={ntbFlagFilter}
+              onChange={(e) => setNtbFlagFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-2"
+            >
+              <option value="">Semua Penyebab</option>
+              <option value="KEMBAR_PROD_BELI">Biaya Produksi &amp; Beli Kembar</option>
+              <option value="NON_G_ADA_PEMBELIAN">Non-G Ada Biaya Beli</option>
+              <option value="RASIO_NTB_LUAR_RENTANG">Margin Tidak Biasa</option>
+              <option value="TK_NOL">Pekerja 0</option>
+              <option value="IPAS_NOT_QUEUED">Belum Diminta IPAS</option>
+              <option value="IPAS_QUEUED">Sudah Diminta IPAS</option>
+            </select>
+
+            <label className="flex cursor-pointer items-center justify-end gap-2 text-xs font-medium text-slate-700 md:col-span-2">
               <input
                 type="checkbox"
                 checked={onlyMinus}
                 onChange={(e) => setOnlyMinus(e.target.checked)}
               />
-              <span>Tampilkan yang NTB Minus saja</span>
+              <span>NTB Minus saja</span>
             </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span>
+              Menampilkan <b>{ntbItems.length}</b> kode KBLI ({ntbItems.reduce((acc, x) => acc + (x.n_usaha || 0), 0)} total usaha).
+            </span>
+            <button
+              type="button"
+              onClick={() => setSubTab("ekstrim")}
+              className="inline-flex items-center gap-1 font-semibold text-orange-700 hover:underline"
+            >
+              Sudah terima file Excel balasan IPAS? Buka Tab Per Usaha <ArrowRight className="h-3.5 w-3.5" />
+            </button>
           </div>
 
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
@@ -363,18 +476,17 @@ export default function NtbEkstrimPage() {
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
                   <tr>
-                    <th className="px-4 py-3 font-semibold">KBLI &amp; Kegiatan</th>
-                    <th className="px-4 py-3 font-semibold">Usaha</th>
-                    <th className="px-4 py-3 font-semibold">Kondisi Awal</th>
-                    <th className="px-4 py-3 font-semibold">Saran Utama (Otomatis)</th>
-                    <th className="px-4 py-3 font-semibold">Catatan</th>
-                    <th className="px-4 py-3 text-right font-semibold">Aksi</th>
+                    <th className="px-4 py-3 font-semibold">Kategori, KBLI &amp; Kegiatan</th>
+                    <th className="px-4 py-3 font-semibold">Jumlah Usaha (Isi Rekap)</th>
+                    <th className="px-4 py-3 font-semibold">Total Angka Gabungan</th>
+                    <th className="px-4 py-3 font-semibold">Diagnosa Masalah</th>
+                    <th className="px-4 py-3 text-right font-semibold">Output: Minta Daftar Usaha</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {allNtbItems.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
+                      <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
                         <div>Belum ada file Tabulasi NTB per KBLI yang dimuat.</div>
                         <label className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700">
                           <Upload className="h-3.5 w-3.5" /> Upload Tabulasi NTB (.xlsx)
@@ -391,55 +503,48 @@ export default function NtbEkstrimPage() {
                         </label>
                       </td>
                     </tr>
+                  ) : ntbItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                        Tidak ada KBLI yang cocok dengan filter tersebut.
+                      </td>
+                    </tr>
                   ) : (
                     ntbItems.slice(0, 120).map((it) => {
-                      const sug = it.suggestion;
-                      const sugAudit = sug?.audit;
+                      const alreadyIpas = queuedIpasRules.has(String(it.ipas_rule || "").trim());
                       return (
                         <tr key={it.kbli} className="hover:bg-slate-50/70">
                           <td className="max-w-xs px-4 py-3 align-top">
-                            <div className="font-mono font-semibold text-slate-900">
-                              {it.kategori || "-"} {it.kbli}
+                            <div className="flex items-center gap-1.5">
+                              <Badge tone="slate">Kat. {it.kategori || "-"}</Badge>
+                              <span className="font-mono font-bold text-slate-900">{it.kbli}</span>
                             </div>
-                            <div className="mt-0.5 line-clamp-2 text-slate-500">{it.judul || "-"}</div>
+                            <div className="mt-1 line-clamp-2 text-slate-600">{it.judul || "-"}</div>
                           </td>
-                          <td className="px-4 py-3 align-top font-mono text-slate-700">{it.n_usaha}</td>
+
                           <td className="px-4 py-3 align-top">
-                            <div className="font-mono font-semibold text-rose-600">
-                              NTB {fmtCompactRp(it.ntb)}
+                            <div className="font-mono text-sm font-bold text-slate-900">{fmtRp(it.n_usaha)} usaha</div>
+                            <div className="mt-0.5 text-[11px] text-slate-500">
+                              Total TK: {fmtRp(it.total_tk)} orang
+                            </div>
+                          </td>
+
+                          <td className="px-4 py-3 align-top">
+                            <div className={`font-mono font-bold ${it.ntb < 0 ? "text-rose-600" : "text-emerald-700"}`}>
+                              Total NTB: {fmtCompactRp(it.ntb)}
                             </div>
                             <div className="mt-0.5 text-[11px] text-slate-500">
                               Pendapatan: {fmtCompactRp(it.total_pendapatan)}
                             </div>
+                            <div className="text-[11px] text-slate-400">
+                              Biaya Prod: {fmtCompactRp(it.biaya_produksi)} · Beli: {fmtCompactRp(it.biaya_pembelian)}
+                            </div>
                           </td>
-                          <td className="px-4 py-3 align-top">
-                            {sug ? (
-                              <div className="space-y-1">
-                                <div className="font-mono font-semibold text-emerald-700">
-                                  NTB {fmtCompactRp(sugAudit?.ntb_fasih)}
-                                </div>
-                                <div className="text-[11px] text-slate-600">
-                                  Omzet: {fmtCompactRp(sug.pendapatan_utama_tahun)}
-                                </div>
-                                <div className="flex flex-wrap gap-1">
-                                  {sugAudit?.is_mbg ? (
-                                    <Badge tone="emerald">MBG {fmtPct(sugAudit.ratio_mbg)} · Sesuai</Badge>
-                                  ) : (
-                                    <Badge tone={sugAudit?.issues?.length === 0 ? "emerald" : "amber"}>
-                                      NTB {fmtPct(sugAudit?.ratio_ntb)}
-                                      {sug.kategori === "G" ? ` · COGS ${fmtPct(sugAudit?.ratio_cogs)}` : ""}
-                                    </Badge>
-                                  )}
-                                </div>
-                              </div>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
-                          </td>
+
                           <td className="px-4 py-3 align-top">
                             <div className="flex flex-wrap gap-1">
-                              {(it.flags || []).slice(0, 2).map((f) => {
-                                const info = NTB_FLAG_LABEL[f] || { text: "Perlu Dicek", tone: "slate" };
+                              {(it.flags || []).map((f) => {
+                                const info = NTB_FLAG_LABEL[f] || { text: f, tone: "slate" };
                                 return (
                                   <Badge key={f} tone={info.tone}>
                                     {info.text}
@@ -447,22 +552,37 @@ export default function NtbEkstrimPage() {
                                 );
                               })}
                             </div>
+                            {it.n_usaha > 0 && (
+                              <div className="mt-1 text-[11px] text-slate-400">
+                                Rata-rata NTB/usaha: {fmtCompactRp(it.ntb / it.n_usaha)}
+                              </div>
+                            )}
                           </td>
+
                           <td className="px-4 py-3 align-top text-right">
                             <div className="inline-flex flex-wrap justify-end gap-1.5">
+                              {alreadyIpas ? (
+                                <Link
+                                  href="/ipas"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 font-medium text-emerald-700 hover:bg-emerald-100"
+                                >
+                                  <CheckCircle2 className="h-3 w-3" /> Sudah Diminta IPAS
+                                </Link>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRequestIpas(it)}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-orange-600 px-2.5 py-1.5 font-medium text-white hover:bg-orange-700"
+                                >
+                                  <Plus className="h-3 w-3" /> Minta Daftar (IPAS)
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => openDetailFromNtb(it)}
-                                className="inline-flex items-center gap-1 rounded-lg bg-orange-600 px-2.5 py-1.5 font-medium text-white hover:bg-orange-700"
-                              >
-                                <Edit3 className="h-3 w-3" /> Detail Saran
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRequestIpas(it)}
+                                onClick={() => setRekapDetail(it)}
                                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                               >
-                                <Plus className="h-3 w-3" /> Minta Daftar (IPAS)
+                                <Eye className="h-3 w-3" /> Rincian Rekap
                               </button>
                             </div>
                           </td>
@@ -479,9 +599,9 @@ export default function NtbEkstrimPage() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs">
             <span className="text-slate-600">
-              Setiap usaha otomatis dihitung saran angka wajar &amp; rasionya. Anda juga dapat menambah file Excel hasil tarikan IPAS dari Provinsi:
+              Daftar di bawah adalah <b>per masing-masing usaha</b> yang siap diberi saran angka perbaikan. Unggah file Excel balasan dari folder <b>Cek IPAS</b> di sini:
             </span>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
               <Upload className="h-3.5 w-3.5" /> Tambah File Hasil IPAS (.xlsx)
               <input
                 type="file"
@@ -496,8 +616,44 @@ export default function NtbEkstrimPage() {
             </label>
           </div>
 
+          <div className="grid grid-cols-1 gap-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 md:grid-cols-12">
+            <div className="relative md:col-span-6">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={eksQ}
+                onChange={(e) => setEksQ(e.target.value)}
+                placeholder="Cari nama usaha, ID Assignment, atau kode KBLI..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs outline-none focus:border-orange-500 focus:bg-white"
+              />
+            </div>
+
+            <select
+              value={eksKatFilter}
+              onChange={(e) => setEksKatFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-3"
+            >
+              <option value="">Semua Kategori</option>
+              {"ABCDEFGHIJKLMNOPQRSTUV".split("").map((c) => (
+                <option key={c} value={c}>
+                  Kategori {c}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={eksSourceFilter}
+              onChange={(e) => setEksSourceFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-3"
+            >
+              <option value="">Semua Sumber ({allEksItems.length})</option>
+              <option value="ekstrim">Dari Data Ekstrim</option>
+              <option value="ipas">Dari File Balasan IPAS</option>
+            </select>
+          </div>
+
           <div className="grid grid-cols-1 gap-4">
-            {eksItems.length === 0 ? (
+            {allEksItems.length === 0 ? (
               <div className="rounded-2xl border border-slate-200 bg-white py-10 text-center text-xs text-slate-400">
                 <div>Belum ada Data Ekstrim atau hasil tarikan IPAS yang dimuat.</div>
                 <label className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
@@ -513,6 +669,10 @@ export default function NtbEkstrimPage() {
                     }}
                   />
                 </label>
+              </div>
+            ) : eksItems.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white py-8 text-center text-xs text-slate-400">
+                Tidak ada usaha yang cocok dengan filter di atas.
               </div>
             ) : (
               eksItems.map((rec) => {
@@ -533,10 +693,11 @@ export default function NtbEkstrimPage() {
                               <CheckCircle2 className="h-3 w-3" /> Sudah di File Konfirmasi
                             </Badge>
                           )}
-                          {rec.in_konfirmasi_drafts && <Badge tone="blue">Ada di Draft</Badge>}
+                          {rec.in_konfirmasi_drafts && <Badge tone="blue">Sudah Masuk Draft Konfirmasi</Badge>}
                         </div>
                         <p className="mt-1 text-xs text-slate-500">
-                          Sheet Tujuan: {rec.suggested_pjk_sheet} · Pekerja: {fmtRp(rec.total_tk_jk)} orang
+                          ID: <span className="font-mono">{rec.assignment_id || "-"}</span> · Sheet Tujuan:{" "}
+                          {rec.suggested_pjk_sheet} · Pekerja: {fmtRp(rec.total_tk_jk)} orang
                         </p>
                       </div>
 
@@ -553,7 +714,7 @@ export default function NtbEkstrimPage() {
                           onClick={() => openDetailFromBusiness(rec)}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                         >
-                          <Edit3 className="h-3.5 w-3.5" /> Detail / Ubah
+                          <Edit3 className="h-3.5 w-3.5" /> Detail / Ubah Angka
                         </button>
                       </div>
                     </div>
@@ -595,10 +756,9 @@ export default function NtbEkstrimPage() {
                       </div>
                     )}
 
-                    {/* Saran Utama Otomatis langsung di kartu */}
                     <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-bold text-emerald-800">Saran Utama Usulan (#DC_04)</span>
+                        <span className="font-bold text-emerald-800">Saran Perbaikan Angka Usaha (#DC_04)</span>
                         <div className="flex flex-wrap gap-1.5">
                           {sugAudit?.is_mbg ? (
                             <Badge tone="emerald">Pendapatan/Biaya {fmtPct(sugAudit.ratio_mbg)} · Sesuai</Badge>
@@ -657,24 +817,109 @@ export default function NtbEkstrimPage() {
         </div>
       )}
 
+      {/* Modal Detail Rekap Gabungan KBLI (Read-only + tombol Minta IPAS) */}
+      <Modal
+        open={Boolean(rekapDetail)}
+        onClose={() => setRekapDetail(null)}
+        title={`Rincian Rekap Gabungan — KBLI ${rekapDetail?.kbli || ""} (Kategori ${rekapDetail?.kategori || "-"})`}
+        subtitle={rekapDetail?.judul || ""}
+        maxWidth="max-w-2xl"
+      >
+        {rekapDetail && (
+          <div className="space-y-4 text-xs text-slate-700">
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-amber-900">
+              Angka berikut adalah <b>penjumlahan total dari {fmtRp(rekapDetail.n_usaha)} usaha</b> pada KBLI{" "}
+              <span className="font-mono font-semibold">{rekapDetail.kbli}</span> di Satker 3206. Untuk memperbaiki data di
+              File Konfirmasi, ajukan terlebih dahulu permintaan daftar individunya via <b>IPAS</b>.
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3">
+              <div>
+                <div className="text-slate-400">Banyaknya Usaha</div>
+                <div className="mt-0.5 font-mono font-bold text-slate-900">{fmtRp(rekapDetail.n_usaha)} usaha</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Total Tenaga Kerja</div>
+                <div className="mt-0.5 font-mono font-bold text-slate-900">{fmtRp(rekapDetail.total_tk)} orang</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Total NTB Gabungan</div>
+                <div className={`mt-0.5 font-mono font-bold ${rekapDetail.ntb < 0 ? "text-rose-600" : "text-emerald-700"}`}>
+                  Rp {fmtRp(rekapDetail.ntb)}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-400">Pendapatan Utama + Lain</div>
+                <div className="mt-0.5 font-mono font-semibold text-slate-800">Rp {fmtRp(rekapDetail.total_pendapatan)}</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Biaya Produksi (Total)</div>
+                <div className="mt-0.5 font-mono font-semibold text-slate-800">Rp {fmtRp(rekapDetail.biaya_produksi)}</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Biaya Pembelian (Total)</div>
+                <div className="mt-0.5 font-mono font-semibold text-slate-800">Rp {fmtRp(rekapDetail.biaya_pembelian)}</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Operasional + Non-Ops</div>
+                <div className="mt-0.5 font-mono font-semibold text-slate-800">
+                  Rp {fmtRp((rekapDetail.operasional || 0) + (rekapDetail.non_operasional || 0))}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-400">Total Upah/Gaji</div>
+                <div className="mt-0.5 font-mono font-semibold text-slate-800">Rp {fmtRp(rekapDetail.gaji)}</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Total Aset Gabungan</div>
+                <div className="mt-0.5 font-mono font-semibold text-slate-800">Rp {fmtRp(rekapDetail.total_aset)}</div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+              <div className="text-[11px] font-medium text-slate-400">
+                Syarat Pencarian Daftar Usaha (Dikirim ke Kolom Rule IPAS Provinsi)
+              </div>
+              <div className="mt-1 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                {rekapDetail.ipas_rule}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRekapDetail(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Tutup
+              </button>
+              {!queuedIpasRules.has(String(rekapDetail.ipas_rule || "").trim()) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await handleRequestIpas(rekapDetail);
+                    setRekapDetail(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-4 py-2 font-semibold text-white hover:bg-orange-700"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Minta Daftar Usaha (IPAS)
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Modal Ubah Angka & Kirim Draft per Individu Usaha (Tab 2) */}
       <Modal
         open={Boolean(activeRec && form)}
         onClose={() => setActiveRec(null)}
-        title={`Detail Saran Usulan — ${activeRec?.nama_usaha || ""}`}
-        subtitle={`Kategori ${form?.kategori || "-"} · Angka saran & persentase rasio otomatis diperbarui saat Anda mengubah nilai.`}
+        title={`Detail Saran Perbaikan — ${activeRec?.nama_usaha || ""}`}
+        subtitle={`Kategori ${form?.kategori || "-"} · KBLI ${form?.kbli_akhir || "-"} · Nilai awal & rasio kewajaran dihitung otomatis.`}
         maxWidth="max-w-3xl"
       >
         {form && (
           <div className="space-y-5 text-xs">
-            {activeRec?._is_aggregate && (
-              <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-amber-900">
-                <strong>Catatan Data Rekap KBLI:</strong> Data ini merupakan total gabungan semua usaha di KBLI{" "}
-                <span className="font-mono font-semibold">{activeRec.kbli_akhir}</span> (belum memiliki ID usaha
-                individu). Untuk perbaikan individu usaha, ajukan dulu lewat <em>Minta Daftar (IPAS)</em> lalu muat
-                file hasilnya di tab Data Ekstrim &amp; IPAS.
-              </div>
-            )}
-
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {[
                 ["pendapatan_utama_tahun", "Pendapatan Utama / Penjualan (Rp)"],
@@ -740,7 +985,7 @@ export default function NtbEkstrimPage() {
 
                 <div className="space-y-3 border-t border-emerald-200/70 pt-3">
                   <div className="font-semibold text-slate-800">
-                    Pilih rincian yang akan dikirim ke Draft Konfirmasi:
+                    Pilih rincian yang akan dikirim ke Draft Konfirmasi Data:
                   </div>
                   <div className="flex flex-wrap gap-3">
                     {[

@@ -2,11 +2,22 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ArrowRight, CheckCircle2, AlertTriangle, FileSpreadsheet, FolderSync, Upload } from "lucide-react";
+import {
+  ArrowRight,
+  CheckCircle2,
+  AlertTriangle,
+  FileSpreadsheet,
+  FolderSync,
+  Upload,
+  Database,
+  Clock,
+  ExternalLink,
+  RefreshCw,
+} from "lucide-react";
 import { useSession } from "@/context/SessionContext";
-import { INPUT_SLOT_LABELS, INPUT_UPLOAD_GUIDE } from "@/lib/engines/constants";
+import { INPUT_SLOT_LABELS, INPUT_UPLOAD_GUIDE, SE2026_SOURCE_URL } from "@/lib/engines/constants";
 import { isFolderPickerSupported } from "@/lib/engines/folderSync";
-import { fmtRp } from "@/lib/formatters";
+import { fmtRp, fmtWib } from "@/lib/formatters";
 import Badge from "@/components/Badge";
 import UploadGuideList from "@/components/UploadGuideList";
 
@@ -14,19 +25,25 @@ export default function HomePage() {
   const {
     summary,
     loading,
+    refreshFromNeon,
     triggerExport,
     syncFromOneDriveFolder,
     loadMultipleFilesAuto,
     loadSingleSlotFile,
   } = useSession();
   const [showFiles, setShowFiles] = useState(null);
+  const [showSyncLogs, setShowSyncLogs] = useState(false);
 
   const kbli = summary?.kbli || {};
   const ntb = summary?.ntb || {};
   const ekstrim = summary?.ekstrim || {};
   const konf = summary?.konfirmasi || {};
+  const db = summary?.db_status || {};
+  const lastWork = db.lastDecisionSync;
+  const lastSrc = db.lastSourceSync;
+  const sourceStatusMap = db.sourceSyncStatus || {};
+  const syncLogs = db.syncLogs || [];
   const tables = summary?.datasets?.dashboardTables || [];
-  const isSim = summary?.simulation_mode !== false;
   const inputList = Object.values(summary?.inputs || {});
   const loadedCount = inputList.filter((x) => x.exists).length;
   const totalSlots = inputList.length || 6;
@@ -51,7 +68,7 @@ export default function HomePage() {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Ringkasan Pemeriksaan</h1>
           <p className="mt-0.5 text-sm text-slate-500">
-            Seluruh file Excel diproses langsung di browser Anda secara aman.
+            Data sumber dan hasil kerja tim tersimpan terpusat di Database Neon untuk Satker 3206.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -76,7 +93,7 @@ export default function HomePage() {
             className="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-orange-700"
           >
             <FileSpreadsheet className="h-4 w-4" />
-            {isSim ? "Preview Hasil Export" : "Unduh Konfirmasi Data"}
+            Unduh Konfirmasi Data (.xlsx)
           </button>
         </div>
       </div>
@@ -184,6 +201,160 @@ export default function HomePage() {
         </Link>
       </div>
 
+      {/* Status Pembaruan Database Neon & Portal Sumber SE2026 */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+              <Database className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Terakhir Database Diperbarui (Neon PostgreSQL)
+                </h2>
+                <Badge tone={db.connected ? "emerald" : "slate"}>
+                  {db.connected ? "Terhubung" : db.syncError ? "Terputus" : "Memuat..."}
+                </Badge>
+              </div>
+              <p className="text-xs text-slate-500">
+                Pantau kapan hasil kerja tim terakhir disimpan dan kapan file dari portal{" "}
+                <a
+                  href={SE2026_SOURCE_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-0.5 font-medium text-orange-700 hover:underline"
+                >
+                  Peningkatan Kualitas SE2026 <ExternalLink className="h-3 w-3" />
+                </a>{" "}
+                terakhir diperbarui.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => refreshFromNeon()}
+              disabled={db.syncing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${db.syncing ? "animate-spin text-orange-600" : ""}`} />
+              Segarkan Status
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSyncLogs((v) => !v)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+            >
+              {showSyncLogs ? "Tutup Riwayat" : `Riwayat Update (${syncLogs.length})`}
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                <Clock className="h-3.5 w-3.5 text-emerald-600" />
+                Update Terakhir Hasil Kerja Tim
+              </span>
+              {lastWork?.actor_name && <Badge tone="blue">Oleh: {lastWork.actor_name}</Badge>}
+            </div>
+            <div className="mt-1.5 font-mono text-sm font-bold text-slate-900">
+              {lastWork?.updated_at ? fmtWib(lastWork.updated_at) : "Belum ada pembaruan di Mode Kerja"}
+            </div>
+            <div className="mt-1 text-slate-500">
+              {lastWork?.summary || "Belum ada keputusan tersimpan di database Neon."}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                <FileSpreadsheet className="h-3.5 w-3.5 text-orange-600" />
+                Update Terakhir File Sumber Portal
+              </span>
+              {lastSrc?.synced_by_name && <Badge tone="amber">Oleh: {lastSrc.synced_by_name}</Badge>}
+            </div>
+            <div className="mt-1.5 font-mono text-sm font-bold text-slate-900">
+              {lastSrc?.synced_at ? fmtWib(lastSrc.synced_at) : "Belum ada file portal tersimpan di Neon"}
+            </div>
+            <div className="mt-1 text-slate-500">
+              {lastSrc ? (
+                <>
+                  <span className="font-mono text-slate-700">{lastSrc.file_name}</span>
+                  {lastSrc.file_last_modified && ` · Modifikasi file: ${fmtWib(lastSrc.file_last_modified)}`}
+                  {lastSrc.file_sha256 && ` · Hash #${lastSrc.file_sha256.slice(0, 8)}`}
+                </>
+              ) : (
+                "Unggah file .xlsx di sini agar seluruh anggota tim langsung melihat data tanpa upload ulang."
+              )}
+            </div>
+          </div>
+        </div>
+
+        {showSyncLogs && (
+          <div className="mt-4 space-y-4 border-t border-slate-100 pt-4 text-xs">
+            {Object.keys(sourceStatusMap).length > 0 && (
+              <div>
+                <div className="mb-2 font-semibold text-slate-800">Status Sinkronisasi File Sumber</div>
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-left">
+                    <thead className="bg-slate-50 text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2 font-medium">Slot</th>
+                        <th className="px-3 py-2 font-medium">Nama File &amp; Hash</th>
+                        <th className="px-3 py-2 font-medium">Waktu File Asli</th>
+                        <th className="px-3 py-2 font-medium">Masuk DB Neon</th>
+                        <th className="px-3 py-2 font-medium">Oleh</th>
+                        <th className="px-3 py-2 font-medium">Ringkasan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {Object.values(sourceStatusMap).map((st) => (
+                        <tr key={st.slot_key}>
+                          <td className="px-3 py-2 font-semibold text-slate-800">
+                            {INPUT_SLOT_LABELS[st.slot_key] || st.slot_key}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-[11px] text-slate-600">
+                            {st.file_name}{" "}
+                            <span className="text-slate-400">#{String(st.file_sha256 || "").slice(0, 8)}</span>
+                          </td>
+                          <td className="px-3 py-2 text-slate-600">{fmtWib(st.file_last_modified)}</td>
+                          <td className="px-3 py-2 text-slate-700">{fmtWib(st.synced_at)}</td>
+                          <td className="px-3 py-2 font-medium text-slate-800">{st.synced_by_name}</td>
+                          <td className="px-3 py-2 text-slate-500">{st.delta_summary || "-"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <div className="mb-2 font-semibold text-slate-800">Log Aktivitas Terbaru ({syncLogs.length})</div>
+              {syncLogs.length === 0 ? (
+                <p className="text-slate-400">Belum ada aktivitas tercatat di database Neon.</p>
+              ) : (
+                <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                  {syncLogs.slice(0, 10).map((log) => (
+                    <div key={log.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
+                      <div>
+                        <span className="font-medium text-slate-800">{log.summary}</span>
+                        <span className="ml-2 text-slate-500">· Oleh: {log.actor_name}</span>
+                      </div>
+                      <span className="font-mono text-[11px] text-slate-400">{fmtWib(log.created_at)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Monitoring Sebaran Usaha */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5">
         <div className="mb-4">
@@ -270,7 +441,7 @@ export default function HomePage() {
         >
           <div>
             <div className="text-sm font-semibold text-slate-900">
-              Kelengkapan {totalSlots} File Excel Lokal ({loadedCount}/{totalSlots} Siap)
+              Kelengkapan {totalSlots} File Sumber SE2026 ({loadedCount}/{totalSlots} Siap)
             </div>
             <div className="text-xs text-slate-500">
               {isFilesOpen
@@ -318,6 +489,14 @@ export default function HomePage() {
                       <div className="truncate font-mono text-[11px] text-slate-400">
                         {info.exists ? info.name : `Contoh: ${guideItem?.pattern || "-"}`}
                       </div>
+                      {info.syncedAt && (
+                        <div className="text-[11px] text-emerald-700">
+                          Neon: {fmtWib(info.syncedAt)} · {info.syncedByName || "Tim 3206"}
+                        </div>
+                      )}
+                      {info.localOnly && (
+                        <div className="text-[11px] text-amber-700">Lokal browser (belum diunggah ke Neon)</div>
+                      )}
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <Badge tone={info.exists ? "emerald" : "slate"}>

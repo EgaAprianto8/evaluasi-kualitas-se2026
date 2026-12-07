@@ -143,11 +143,11 @@ export async function parseNtbWorkbook(arrayBuffer) {
       suggestion,
       suggested_pjk_sheet: routing.sheet,
       ipas_rule:
-        `level_2_full_code = '${SATKER_CODE}' and kbli_akhir = '${kbli}'` +
+        `Kab. Tasikmalaya (${SATKER_CODE}), KBLI ${kbli}` +
         (flags.includes("KEMBAR_PROD_BELI")
-          ? " and biaya_produksi = biaya_pembelian"
+          ? " — usaha dengan biaya produksi dan biaya pembelian sama/kembar"
           : ntb < 0
-            ? " and (biaya_produksi + biaya_pembelian + operasional) > total_pendapatan"
+            ? " — usaha dengan total biaya lebih besar daripada pendapatan (NTB minus)"
             : ""),
     });
   });

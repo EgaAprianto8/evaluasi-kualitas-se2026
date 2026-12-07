@@ -1,15 +1,25 @@
 "use client";
 
 import { useState } from "react";
-import { Download, CheckCircle2, AlertCircle, Trash2, Upload } from "lucide-react";
+import { Download, CheckCircle2, AlertCircle, Trash2, Upload, Eye } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
+import { fmtDraftNilai, fmtWib } from "@/lib/formatters";
 import Badge from "@/components/Badge";
+import Modal from "@/components/Modal";
+
+const SOURCE_LABEL = {
+  kbli: "Menu Cek KBLI",
+  ekstrim: "Data Ekstrim (Per Usaha)",
+  ntb: "Tabulasi NTB",
+  manual: "Input Manual",
+};
 
 export default function ExportPage() {
   const { summary, deleteKonfirmasiDraft, triggerExport, loadSingleSlotFile } = useSession();
   const [selectedSheet, setSelectedSheet] = useState("");
   const [showExisting, setShowExisting] = useState(false);
+  const [detailDraft, setDetailDraft] = useState(null);
 
   const sheets = summary?.constants?.pjk_sheets || [];
   const allDrafts = summary?.datasets?.konfirmasiDrafts || [];
@@ -21,11 +31,11 @@ export default function ExportPage() {
   const existing3206 = Object.entries(existingBySheet).flatMap(([sheet, rows]) =>
     (rows || []).filter((r) => r.is_3206).map((r) => ({ ...r, sheet }))
   );
-  const isSim = summary?.simulation_mode !== false;
   const hasKonfTemplate = Boolean(summary?.inputs?.konfirmasi?.exists);
 
   const handleDelete = async (id) => {
     await deleteKonfirmasiDraft(id);
+    if (detailDraft?.id === id) setDetailDraft(null);
     toast.success("Baris draft dihapus.");
   };
 
@@ -34,7 +44,7 @@ export default function ExportPage() {
       <div>
         <h1 className="text-xl font-bold text-slate-900">Hasil &amp; Export File</h1>
         <p className="mt-0.5 text-sm text-slate-500">
-          Kumpulan perbaikan siap diunduh menjadi file Excel resmi sesuai template Provinsi (langsung di browser Anda).
+          Kumpulan perbaikan siap diunduh menjadi file Excel resmi sesuai template Provinsi (tersinkron dengan Database Neon).
         </p>
       </div>
 
@@ -74,7 +84,7 @@ export default function ExportPage() {
             className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-orange-700"
           >
             <Download className="h-3.5 w-3.5" />
-            {isSim ? "Preview Hasil Konfirmasi" : "Unduh Konfirmasi Data (.xlsx)"}
+            Unduh Konfirmasi Data (.xlsx)
           </button>
         </div>
 
@@ -94,19 +104,15 @@ export default function ExportPage() {
               className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-orange-300 bg-orange-50/70 px-3.5 py-2.5 text-xs font-semibold text-orange-800 hover:bg-orange-100"
             >
               <Download className="h-3.5 w-3.5" />
-              {isSim
-                ? "Preview Hasil KBLI"
-                : `Unduh Hasil Pemeriksaan (${summary?.kbli?.reviewed_in_session || 0} baris)`}
+              Unduh Hasil Pemeriksaan ({summary?.kbli?.reviewed_in_session || 0} baris)
             </button>
-            {!isSim && (
-              <button
-                type="button"
-                onClick={() => triggerExport("kbli", { onlyReviewed: false })}
-                className="w-full text-center text-[11px] font-medium text-slate-500 underline-offset-2 hover:text-slate-700 hover:underline"
-              >
-                Atau unduh salinan lengkap ({summary?.kbli?.total || 0} baris)
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => triggerExport("kbli", { onlyReviewed: false })}
+              className="w-full text-center text-[11px] font-medium text-slate-500 underline-offset-2 hover:text-slate-700 hover:underline"
+            >
+              Atau unduh salinan lengkap ({summary?.kbli?.total || 0} baris)
+            </button>
           </div>
         </div>
 
@@ -123,16 +129,21 @@ export default function ExportPage() {
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-orange-300 bg-orange-50/70 px-3.5 py-2.5 text-xs font-semibold text-orange-800 hover:bg-orange-100"
           >
             <Download className="h-3.5 w-3.5" />
-            {isSim ? "Preview Hasil IPAS" : "Unduh Permintaan IPAS (.xlsx)"}
+            Unduh Permintaan IPAS (.xlsx)
           </button>
         </div>
       </div>
 
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-slate-900">
-            Draft Masuk Konfirmasi Data ({drafts.length} baris)
-          </h2>
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Draft Masuk Konfirmasi Data ({drafts.length} baris)
+            </h2>
+            <p className="text-xs text-slate-500">
+              Klik <b>Detail</b> pada baris mana pun untuk melihat identitas usaha, nilai sebelum vs sesudah perbaikan, dan keterangan yang akan ditulis ke Excel.
+            </p>
+          </div>
           <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
@@ -168,17 +179,16 @@ export default function ExportPage() {
 
         {drafts.length === 0 ? (
           <p className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-xs text-slate-400">
-            Belum ada draft baru. Perubahan dari menu Cek KBLI maupun Data Ekstrim otomatis masuk ke sini.
+            Belum ada draft baru. Perubahan dari menu Cek KBLI maupun Per Usaha (Ekstrim &amp; IPAS) otomatis masuk ke sini.
           </p>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-slate-200">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-500">
                 <tr>
-                  <th className="px-4 py-2.5 font-medium">Sheet Tujuan</th>
-                  <th className="px-4 py-2.5 font-medium">Nama Usaha</th>
-                  <th className="px-4 py-2.5 font-medium">Rincian</th>
-                  <th className="px-4 py-2.5 font-medium">Nilai Baru</th>
+                  <th className="px-4 py-2.5 font-medium">Sheet Sektor</th>
+                  <th className="px-4 py-2.5 font-medium">Usaha &amp; Rincian Kuesioner</th>
+                  <th className="px-4 py-2.5 font-medium">Nilai Usulan Baru (Keterangan)</th>
                   <th className="px-4 py-2.5 font-medium">Validasi</th>
                   <th className="px-4 py-2.5 text-right font-medium">Aksi</th>
                 </tr>
@@ -186,15 +196,37 @@ export default function ExportPage() {
               <tbody className="divide-y divide-slate-100">
                 {drafts.map((d) => {
                   const val = d.validation || {};
+                  const hasAsal = d.nilai_asal !== null && d.nilai_asal !== undefined && d.nilai_asal !== "";
                   return (
-                    <tr key={d.id}>
-                      <td className="px-4 py-3 text-slate-700">{val.target_sheet || d.target_sheet}</td>
-                      <td className="px-4 py-3 font-medium text-slate-900">{d.nama_usaha}</td>
-                      <td className="px-4 py-3 text-slate-600">{d.variabel}</td>
-                      <td className="px-4 py-3 font-mono font-semibold text-slate-900">
-                        {String(d.nilai_usulan ?? "")}
+                    <tr key={d.id} className="hover:bg-slate-50/60">
+                      <td className="px-4 py-3 align-top text-slate-700">
+                        <div className="font-medium">{val.target_sheet || d.target_sheet || "-"}</div>
+                        <div className="mt-0.5 text-[11px] text-slate-400">{d.ub_umkm || "UMKM"}</div>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="max-w-xs px-4 py-3 align-top">
+                        <div className="font-semibold text-slate-900">{d.nama_usaha || "(Tanpa nama usaha)"}</div>
+                        <div className="mt-0.5 text-slate-600">{d.variabel}</div>
+                        <div className="mt-0.5 flex flex-wrap gap-2 text-[11px] text-slate-400">
+                          <span>{SOURCE_LABEL[d.source] || d.source || "-"}</span>
+                          {d.updated_by_name && <span>· Oleh: {d.updated_by_name}</span>}
+                        </div>
+                      </td>
+                      <td className="max-w-sm px-4 py-3 align-top">
+                        <div className="font-mono font-bold text-slate-900">
+                          {fmtDraftNilai(d.variabel, d.nilai_usulan)}
+                        </div>
+                        {hasAsal && (
+                          <div className="mt-0.5 text-[11px] text-slate-500">
+                            Nilai awal: <span className="font-mono">{fmtDraftNilai(d.variabel, d.nilai_asal)}</span>
+                          </div>
+                        )}
+                        {d.deskripsi && (
+                          <div className="mt-0.5 line-clamp-2 text-[11px] text-slate-500" title={d.deskripsi}>
+                            {d.deskripsi}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 align-top">
                         {val.valid ? (
                           <Badge tone="emerald">
                             <CheckCircle2 className="h-3 w-3" /> Valid
@@ -205,15 +237,25 @@ export default function ExportPage() {
                           </Badge>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(d.id)}
-                          className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
-                          title="Hapus"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                      <td className="px-4 py-3 align-top text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setDetailDraft(d)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                            title="Lihat Detail Draft Konfirmasi"
+                          >
+                            <Eye className="h-3.5 w-3.5" /> Detail
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(d.id)}
+                            className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
+                            title="Hapus"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -259,7 +301,7 @@ export default function ExportPage() {
                         <td className="px-4 py-2.5 font-medium text-slate-900">{row.nama_usaha}</td>
                         <td className="px-4 py-2.5 text-slate-600">{row.variabel}</td>
                         <td className="px-4 py-2.5 font-mono text-slate-800">
-                          {String(row.nilai_usulan ?? "")}
+                          {fmtDraftNilai(row.variabel, row.nilai_usulan)}
                         </td>
                         <td className="px-4 py-2.5 text-slate-600">{row.tindak_lanjut || "-"}</td>
                       </tr>
@@ -271,6 +313,121 @@ export default function ExportPage() {
           </div>
         )}
       </section>
+
+      <Modal
+        open={Boolean(detailDraft)}
+        onClose={() => setDetailDraft(null)}
+        title={`Detail Draft Konfirmasi Data — ${detailDraft?.nama_usaha || ""}`}
+        subtitle={`Sheet Sektor: ${detailDraft?.validation?.target_sheet || detailDraft?.target_sheet || "-"} · Sumber: ${SOURCE_LABEL[detailDraft?.source] || detailDraft?.source || "-"}`}
+        maxWidth="max-w-2xl"
+      >
+        {detailDraft && (
+          <div className="space-y-4 text-xs text-slate-700">
+            <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
+              <div>
+                <div className="text-[11px] text-slate-400">Nama Usaha</div>
+                <div className="mt-0.5 font-semibold text-slate-900">{detailDraft.nama_usaha || "-"}</div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">ID Assignment &amp; Index 1</div>
+                <div className="mt-0.5 font-mono text-slate-800">
+                  {detailDraft.id_assignment || "-"} {detailDraft.index_1 ? `(Idx: ${detailDraft.index_1})` : ""}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">Skala / Kategori &amp; KBLI</div>
+                <div className="mt-0.5 font-medium text-slate-800">
+                  {detailDraft.ub_umkm || "UMKM"} · Kategori {detailDraft.kategori || "-"} · KBLI{" "}
+                  <span className="font-mono">{detailDraft.kbli || "-"}</span>
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">Sheet Sektor Tujuan (PJK)</div>
+                <div className="mt-0.5 font-semibold text-slate-900">
+                  {detailDraft.validation?.target_sheet || detailDraft.target_sheet || "-"}
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <div className="text-[11px] text-slate-400">Rincian / Variabel Kuesioner (Kolom L Excel)</div>
+                <div className="mt-0.5 font-medium text-slate-900">{detailDraft.variabel || "-"}</div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+                <div className="text-[11px] font-medium text-slate-400">Nilai Awal (Sebelum Perbaikan)</div>
+                <div className="mt-1 font-mono text-sm font-bold text-slate-700">
+                  {fmtDraftNilai(detailDraft.variabel, detailDraft.nilai_asal)}
+                </div>
+                {detailDraft.nilai_asal !== null && detailDraft.nilai_asal !== undefined && detailDraft.nilai_asal !== "" && (
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-400">
+                    Nilai mentah: {String(detailDraft.nilai_asal)}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
+                <div className="text-[11px] font-medium text-emerald-700">Nilai Usulan Baru (Kolom N Excel)</div>
+                <div className="mt-1 font-mono text-sm font-bold text-emerald-800">
+                  {fmtDraftNilai(detailDraft.variabel, detailDraft.nilai_usulan)}
+                </div>
+                <div className="mt-0.5 font-mono text-[11px] text-emerald-700">
+                  Nilai mentah tertulis: {String(detailDraft.nilai_usulan ?? "")}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3.5">
+              <div>
+                <div className="text-[11px] font-medium text-slate-400">Deskripsi Usulan &amp; Kode Catatan (Kolom M Excel)</div>
+                <div className="mt-0.5 font-medium text-slate-900">{detailDraft.deskripsi || "-"}</div>
+              </div>
+              {detailDraft.keterangan && detailDraft.keterangan !== detailDraft.deskripsi && (
+                <div>
+                  <div className="text-[11px] font-medium text-slate-400">Keterangan Tambahan</div>
+                  <div className="mt-0.5 text-slate-700">{detailDraft.keterangan}</div>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+                <span>Status Tindak Lanjut: <b>{detailDraft.tindak_lanjut || "Belum"}</b></span>
+                <span>
+                  Dicatat oleh <b>{detailDraft.updated_by_name || "Tim 3206"}</b>
+                  {detailDraft.updated_at ? ` (${fmtWib(detailDraft.updated_at)})` : ""}
+                </span>
+              </div>
+            </div>
+
+            {(detailDraft.validation?.errors?.length > 0 || detailDraft.validation?.warnings?.length > 0) && (
+              <div className="space-y-1 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-amber-900">
+                <div className="font-semibold">Catatan Validator Template Konfirmasi Data:</div>
+                {detailDraft.validation.errors?.map((e, i) => (
+                  <div key={`e_${i}`} className="text-rose-700">• Error: {e}</div>
+                ))}
+                {detailDraft.validation.warnings?.map((w, i) => (
+                  <div key={`w_${i}`}>• Peringatan: {w}</div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex justify-between pt-2">
+              <button
+                type="button"
+                onClick={() => handleDelete(detailDraft.id)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 font-medium text-rose-700 hover:bg-rose-100"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Hapus Draft Ini
+              </button>
+              <button
+                type="button"
+                onClick={() => setDetailDraft(null)}
+                className="rounded-xl bg-slate-900 px-4 py-2 font-semibold text-white hover:bg-slate-800"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Check, Edit3, ExternalLink, Search, ChevronLeft, ChevronRight, Lock } from "lucide-react";
+import { Check, Edit3, ExternalLink, Search, ChevronLeft, ChevronRight, Lock, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
 import { NTB_RATIO_RANGES } from "@/lib/engines/constants";
@@ -14,7 +14,14 @@ const CATEGORY_LIST = "ABCDEFGHIJKLMNOPQRSTUV".split("");
 const PAGE_SIZE = 30;
 
 export default function KbliPage() {
-  const { summary, saveKbliDecision, batchApproveKbli, setUploadModalOpen } = useSession();
+  const {
+    summary,
+    saveKbliDecision,
+    deleteKbliDecision,
+    deleteKbliDecisionsBatch,
+    applySelectedKbliDecisions,
+    setUploadModalOpen,
+  } = useSession();
   const [page, setPage] = useState(1);
 
   const [q, setQ] = useState("");
@@ -22,6 +29,8 @@ export default function KbliPage() {
   const [recTier, setRecTier] = useState("");
   const [jenisError, setJenisError] = useState("");
   const [kategoriAsal, setKategoriAsal] = useState("");
+  const [selectedKeys, setSelectedKeys] = useState(() => new Set());
+  const [selectionBusy, setSelectionBusy] = useState(false);
 
   const [activeRow, setActiveRow] = useState(null);
   const [finalKbli, setFinalKbli] = useState("");
@@ -94,9 +103,84 @@ export default function KbliPage() {
     }
   };
 
-  const handleBatch = async (mode, label) => {
-    const res = await batchApproveKbli(mode, true);
-    toast.success(`${label}: ${res.applied || 0} usaha diproses.`);
+  const handleUndoDecision = async (row) => {
+    try {
+      await deleteKbliDecision(row.row_key);
+      toast.success(`Keputusan untuk ${row.nama_usaha} dibatalkan.`);
+      if (activeRow?.row_key === row.row_key) setActiveRow(null);
+    } catch (err) {
+      toast.error(err.message || "Gagal membatalkan keputusan.");
+    }
+  };
+
+  const pageKeys = useMemo(() => items.map((r) => r.row_key), [items]);
+  const allOnPageSelected = pageKeys.length > 0 && pageKeys.every((k) => selectedKeys.has(k));
+
+  const toggleRowSelection = (rowKey) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowKey)) next.delete(rowKey);
+      else next.add(rowKey);
+      return next;
+    });
+  };
+
+  const toggleSelectPage = () => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (allOnPageSelected) {
+        for (const k of pageKeys) next.delete(k);
+      } else {
+        for (const k of pageKeys) next.add(k);
+      }
+      return next;
+    });
+  };
+
+  const selectedStats = useMemo(() => {
+    const canAccept = [];
+    const canKeep = [];
+    const canUndo = [];
+    for (const rec of allRecords) {
+      if (!selectedKeys.has(rec.row_key)) continue;
+      if (rec.rec_kbli) canAccept.push(rec.row_key);
+      if (!rec.is_invalid_asal && rec.kbli_asal) canKeep.push(rec.row_key);
+      if (rec.decision) canUndo.push(rec.row_key);
+    }
+    return { canAccept, canKeep, canUndo };
+  }, [allRecords, selectedKeys]);
+
+  const handleApplySelected = async (actionType) => {
+    const targetKeys = actionType === "KEEP_ORIGINAL" ? selectedStats.canKeep : selectedStats.canAccept;
+    if (targetKeys.length === 0) return;
+    setSelectionBusy(true);
+    try {
+      const res = await applySelectedKbliDecisions(targetKeys, actionType);
+      setSelectedKeys(new Set());
+      toast.success(
+        actionType === "KEEP_ORIGINAL"
+          ? `${res.applied || 0} usaha terpilih ditetapkan Tetap.`
+          : `${res.applied || 0} usaha terpilih menerima saran.`
+      );
+    } catch (err) {
+      toast.error(err.message || "Gagal menyimpan pilihan ke Database Neon.");
+    } finally {
+      setSelectionBusy(false);
+    }
+  };
+
+  const handleUndoSelected = async () => {
+    if (selectedStats.canUndo.length === 0) return;
+    setSelectionBusy(true);
+    try {
+      const res = await deleteKbliDecisionsBatch(selectedStats.canUndo);
+      setSelectedKeys(new Set());
+      toast.success(`${res.deleted || 0} keputusan KBLI terpilih dibatalkan.`);
+    } catch (err) {
+      toast.error(err.message || "Gagal membatalkan keputusan terpilih.");
+    } finally {
+      setSelectionBusy(false);
+    }
   };
 
   const openDetailModal = (row) => {
@@ -124,32 +208,12 @@ export default function KbliPage() {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Cek &amp; Perbaiki KBLI</h1>
           <p className="mt-0.5 text-sm text-slate-500">
-            Menampilkan {total} usaha sesuai filter · Klik Terima atau Detail untuk memilih kode.
+            Menampilkan {total} usaha sesuai filter · Centang kotak baris untuk memilih lebih dari satu, atau klik Terima / Tetap / Detail.
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => handleBatch("AUTO_KEEP", "Sesuai Asal (Tetap)")}
-            className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
-          >
-            Setujui Sesuai Asal (Tetap)
-          </button>
-          <button
-            type="button"
-            onClick={() => handleBatch("RULE_KEYWORD", "Cocok Kata Kunci")}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            Setujui Semua Cocok Kata Kunci
-          </button>
-          <button
-            type="button"
-            onClick={() => handleBatch("HIGH_SUGGEST", "Saran Kuat")}
-            className="rounded-xl bg-orange-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-orange-700"
-          >
-            Setujui Saran Kuat &amp; Kata Kunci
-          </button>
+        <div className="text-xs text-slate-500">
+          Sudah dicek: <b className="text-slate-900">{summary?.kbli?.reviewed_in_session || 0}</b> / {summary?.kbli?.total || 0} usaha
         </div>
       </div>
 
@@ -231,11 +295,67 @@ export default function KbliPage() {
         </div>
       </div>
 
+      {selectedKeys.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-orange-200 bg-orange-50/80 px-4 py-3 text-xs">
+          <div className="flex items-center gap-2 font-semibold text-orange-900">
+            <span className="rounded-full bg-orange-600 px-2.5 py-0.5 text-white">
+              {selectedKeys.size} terpilih
+            </span>
+            <span>Pilih aksi untuk baris yang Anda centang:</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={selectionBusy || selectedStats.canAccept.length === 0}
+              onClick={() => handleApplySelected("ACCEPT_SUGGEST")}
+              className="inline-flex items-center gap-1 rounded-xl bg-orange-600 px-3 py-1.5 font-semibold text-white hover:bg-orange-700 disabled:opacity-40"
+            >
+              <Check className="h-3.5 w-3.5" /> Terima Saran ({selectedStats.canAccept.length})
+            </button>
+            <button
+              type="button"
+              disabled={selectionBusy || selectedStats.canKeep.length === 0}
+              onClick={() => handleApplySelected("KEEP_ORIGINAL")}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <Lock className="h-3.5 w-3.5" /> Tetapkan Tetap ({selectedStats.canKeep.length})
+            </button>
+            {selectedStats.canUndo.length > 0 && (
+              <button
+                type="button"
+                disabled={selectionBusy}
+                onClick={handleUndoSelected}
+                className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
+              >
+                <Undo2 className="h-3.5 w-3.5" /> Batalkan Cek ({selectedStats.canUndo.length})
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={selectionBusy}
+              onClick={() => setSelectedKeys(new Set())}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-600 hover:bg-slate-50"
+            >
+              <X className="h-3.5 w-3.5" /> Batal Pilih
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
               <tr>
+                <th className="w-10 px-3 py-3 text-center">
+                  <input
+                    type="checkbox"
+                    checked={allOnPageSelected}
+                    onChange={toggleSelectPage}
+                    aria-label="Pilih semua baris di halaman ini"
+                    className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-orange-600"
+                  />
+                </th>
                 <th className="px-4 py-3 font-semibold">Usaha &amp; Kegiatan</th>
                 <th className="px-4 py-3 font-semibold">Kode Awal</th>
                 <th className="px-4 py-3 font-semibold">Saran Utama</th>
@@ -246,7 +366,7 @@ export default function KbliPage() {
             <tbody className="divide-y divide-slate-100">
               {allRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
                     <div>Belum ada data KBLI yang dimuat.</div>
                     <button
                       type="button"
@@ -259,7 +379,7 @@ export default function KbliPage() {
                 </tr>
               ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
                     Tidak ada usaha yang cocok dengan filter ini.
                   </td>
                 </tr>
@@ -269,9 +389,22 @@ export default function KbliPage() {
                   const dec = r.decision;
                   const errLabel = KBLI_ERROR_LABEL[r.jenis_error] || r.jenis_error;
                   const canKeep = !r.is_invalid_asal && r.kbli_asal;
+                  const checked = selectedKeys.has(r.row_key);
 
                   return (
-                    <tr key={r.row_key} className="transition hover:bg-slate-50/70">
+                    <tr
+                      key={r.row_key}
+                      className={`transition ${checked ? "bg-orange-50/50" : "hover:bg-slate-50/70"}`}
+                    >
+                      <td className="px-3 py-3 text-center align-top">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleRowSelection(r.row_key)}
+                          aria-label={`Pilih ${r.nama_usaha}`}
+                          className="mt-0.5 h-4 w-4 cursor-pointer rounded border-slate-300 accent-orange-600"
+                        />
+                      </td>
                       <td className="max-w-xs px-4 py-3 align-top">
                         <div className="font-semibold text-slate-900">
                           {r.nama_usaha}
@@ -336,6 +469,9 @@ export default function KbliPage() {
                                 ? "Tetap"
                                 : `${dec.kategori_final} ${dec.kbli_final}`}
                             </span>
+                            {dec.updated_by_name && (
+                              <div className="text-[10px] text-slate-400">Oleh: {dec.updated_by_name}</div>
+                            )}
                           </div>
                         ) : (
                           <span
@@ -387,6 +523,16 @@ export default function KbliPage() {
                               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                             >
                               <Lock className="h-3 w-3" /> Tetap
+                            </button>
+                          )}
+                          {dec && (
+                            <button
+                              type="button"
+                              onClick={() => handleUndoDecision(r)}
+                              title="Batalkan status cek dan kembalikan ke Belum Dicek"
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 font-medium text-rose-700 hover:bg-rose-100"
+                            >
+                              <Undo2 className="h-3 w-3" /> Batalkan
                             </button>
                           )}
                           <button
@@ -677,6 +823,15 @@ export default function KbliPage() {
               </div>
 
               <div className="flex gap-2">
+                {activeRow.decision && (
+                  <button
+                    type="button"
+                    onClick={() => handleUndoDecision(activeRow)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 font-medium text-rose-700 hover:bg-rose-100"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" /> Batalkan Cek Ini
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setActiveRow(null)}

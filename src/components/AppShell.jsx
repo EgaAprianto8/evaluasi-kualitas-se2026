@@ -2,23 +2,24 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
 import {
   LayoutDashboard,
   Tags,
   AlertTriangle,
   FileSearch,
   FileSpreadsheet,
-  ShieldCheck,
   Eye,
   Save,
   HelpCircle,
   Upload,
   LogOut,
+  Database,
+  RefreshCw,
+  UserCheck,
 } from "lucide-react";
 import { useSession } from "@/context/SessionContext";
 import { CheckpointModal, GuideModal, PreviewModal, UploadFilesModal } from "@/components/AppModals";
-import Modal from "@/components/Modal";
+import { fmtWib } from "@/lib/formatters";
 
 const NAV_ITEMS = [
   { href: "/", label: "Beranda", icon: LayoutDashboard },
@@ -32,20 +33,23 @@ export default function AppShell({ children }) {
   const pathname = usePathname();
   const {
     summary,
+    actorName,
+    updateActorName,
+    refreshFromNeon,
     openExportPreview,
     setCheckpointOpen,
     setGuideOpen,
     setUploadModalOpen,
-    switchSimulationMode,
     logout,
   } = useSession();
-  const [modeModalOpen, setModeModalOpen] = useState(false);
 
   if (pathname === "/login") {
     return children;
   }
 
-  const isSim = summary?.simulation_mode !== false;
+  const db = summary?.db_status || {};
+  const lastWork = db.lastDecisionSync;
+  const lastSrc = db.lastSourceSync;
   const kbliReviewed = summary?.kbli?.reviewed_in_session || 0;
   const kbliTotal = summary?.kbli?.total || 0;
   const ntbCount = summary?.ntb?.ntb_minus_count || 0;
@@ -111,34 +115,75 @@ export default function AppShell({ children }) {
           })}
         </nav>
 
-        <div className="hidden border-t border-slate-100 p-4 text-xs text-slate-500 lg:mt-auto lg:block">
-          <div className="font-medium text-slate-700">Pemrosesan Lokal Browser</div>
-          <div className="mt-1">
-            {isSim ? "Mode Simulasi (hanya di layar)" : "Mode Kerja (tersimpan di browser)"}
+        <div className="hidden space-y-2 border-t border-slate-100 p-4 text-xs text-slate-500 lg:mt-auto lg:block">
+          <div className="flex items-center justify-between gap-1 font-medium text-slate-700">
+            <span className="inline-flex items-center gap-1.5">
+              <Database className={`h-3.5 w-3.5 ${db.connected ? "text-emerald-600" : "text-slate-400"}`} />
+              {db.connected ? "Database Neon Aktif" : "Database Offline"}
+            </span>
           </div>
-          <div className="mt-1 text-slate-400">Data Excel tidak diunggah ke server</div>
+          <div>Simpan otomatis ke Database Neon tim</div>
+          {lastWork ? (
+            <div className="rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] text-slate-600">
+              <div className="font-semibold text-slate-700">Update Kerja Terakhir</div>
+              <div className="mt-0.5">{fmtWib(lastWork.updated_at)}</div>
+              <div className="text-slate-500">Oleh: {lastWork.actor_name}</div>
+            </div>
+          ) : (
+            <div className="text-[11px] text-slate-400">
+              {lastSrc
+                ? `File portal: ${fmtWib(lastSrc.synced_at)}`
+                : "Belum ada pembaruan database"}
+            </div>
+          )}
         </div>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col lg:pl-64">
         <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
           <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
-                  isSim
-                    ? "bg-violet-50 text-violet-700 ring-1 ring-violet-200"
-                    : "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                  db.connected
+                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                    : "bg-slate-100 text-slate-600 ring-1 ring-slate-200"
                 }`}
               >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                {isSim ? "Mode Simulasi Aktif (Aman)" : "Mode Kerja Nyata"}
+                <Database className="h-3.5 w-3.5" />
+                {db.syncing
+                  ? "Menyinkronkan Neon..."
+                  : db.connected
+                    ? "Tersinkron Neon"
+                    : "Neon Terputus"}
               </span>
-              {isSim && (
-                <span className="hidden text-xs text-slate-500 md:inline">
-                  Perubahan sementara hanya di layar dan tidak menulis file Excel
-                </span>
-              )}
+
+              <label
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-1 text-xs text-slate-600 focus-within:border-orange-400 focus-within:bg-white"
+                title="Isi nama pemegang akun saat ini (tersimpan lokal browser, bebas tanpa syarat)"
+              >
+                <UserCheck className="h-3.5 w-3.5 shrink-0 text-orange-600" />
+                <span className="hidden text-[11px] font-medium text-slate-500 sm:inline">Pemegang Akun:</span>
+                <input
+                  type="text"
+                  value={actorName}
+                  onChange={(e) => updateActorName(e.target.value)}
+                  placeholder="Isi nama Anda..."
+                  aria-label="Nama pemegang akun"
+                  className="w-28 bg-transparent text-xs font-semibold text-slate-800 outline-none placeholder:font-normal placeholder:text-slate-400 sm:w-32"
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={() => refreshFromNeon()}
+                disabled={db.syncing}
+                title="Ambil progres terbaru tim dan file sumber dari Database Neon"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${db.syncing ? "animate-spin text-orange-600" : "text-slate-500"}`} />
+                <span className="hidden md:inline">{db.syncing ? "Menyinkronkan..." : "Sinkronkan DB"}</span>
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -177,17 +222,6 @@ export default function AppShell({ children }) {
               </button>
               <button
                 type="button"
-                onClick={() => setModeModalOpen(true)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                  isSim
-                    ? "bg-orange-600 text-white hover:bg-orange-700"
-                    : "border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                }`}
-              >
-                {isSim ? "Aktifkan Mode Kerja" : "Kembali ke Simulasi"}
-              </button>
-              <button
-                type="button"
                 onClick={logout}
                 title="Keluar"
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-rose-600"
@@ -205,68 +239,6 @@ export default function AppShell({ children }) {
       <CheckpointModal />
       <GuideModal />
       <UploadFilesModal />
-
-      <Modal
-        open={modeModalOpen}
-        onClose={() => setModeModalOpen(false)}
-        title={isSim ? "Beralih ke Mode Kerja Nyata?" : "Kembali ke Mode Simulasi?"}
-        subtitle={
-          isSim
-            ? "Di Mode Kerja Nyata, progres tersimpan otomatis di browser dan file Excel dapat diunduh."
-            : "Di Mode Simulasi, perubahan hanya berjalan sementara di layar."
-        }
-        maxWidth="max-w-md"
-      >
-        <div className="space-y-4 text-xs text-slate-600">
-          {isSim ? (
-            <>
-              <p>Pilih apakah percobaan simulasi saat ini ingin dibawa atau dimulai dari awal:</p>
-              <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await switchSimulationMode(false, false);
-                    setModeModalOpen(false);
-                  }}
-                  className="w-full rounded-xl bg-orange-600 px-4 py-2.5 font-semibold text-white hover:bg-orange-700"
-                >
-                  Mulai Bersih di Mode Kerja Nyata (Disarankan)
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await switchSimulationMode(false, true);
-                    setModeModalOpen(false);
-                  }}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Bawa Hasil Simulasi Sekarang ke Mode Kerja Nyata
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setModeModalOpen(false)}
-                className="rounded-lg border border-slate-200 px-3.5 py-2 font-medium text-slate-700"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await switchSimulationMode(true, false);
-                  setModeModalOpen(false);
-                }}
-                className="rounded-lg bg-violet-700 px-4 py-2 font-semibold text-white hover:bg-violet-800"
-              >
-                Aktifkan Mode Simulasi
-              </button>
-            </div>
-          )}
-        </div>
-      </Modal>
     </div>
   );
 }

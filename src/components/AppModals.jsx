@@ -7,6 +7,7 @@ import Modal from "@/components/Modal";
 import Badge from "@/components/Badge";
 import UploadGuideList from "@/components/UploadGuideList";
 import { isFolderPickerSupported } from "@/lib/engines/folderSync";
+import { fmtDraftNilai } from "@/lib/formatters";
 import { useSession } from "@/context/SessionContext";
 
 export function PreviewModal() {
@@ -20,8 +21,8 @@ export function PreviewModal() {
     <Modal
       open={previewOpen}
       onClose={() => setPreviewOpen(false)}
-      title="Preview Hasil (Tanpa Menulis File)"
-      subtitle="Gambaran isi file yang akan terunduh apabila Mode Simulasi dimatikan."
+      title="Preview Hasil Export"
+      subtitle="Ringkasan perubahan KBLI, draft Konfirmasi Data, dan permintaan IPAS sebelum diunduh ke Excel."
       maxWidth="max-w-3xl"
     >
       <div className="space-y-5">
@@ -123,7 +124,7 @@ export function PreviewModal() {
                       <td className="px-3 py-2 font-medium text-slate-800">{row.nama_usaha}</td>
                       <td className="px-3 py-2 text-slate-600">{row.variabel}</td>
                       <td className="px-3 py-2 font-mono font-semibold text-slate-900">
-                        {String(row.nilai_usulan ?? "")}
+                        {fmtDraftNilai(row.variabel, row.nilai_usulan)}
                       </td>
                       <td className="px-3 py-2">
                         {row.valid ? (
@@ -250,9 +251,7 @@ export function CheckpointModal() {
 
         <div className="flex items-center justify-between border-t border-slate-100 pt-3">
           <span className="text-xs text-slate-500">
-            {summary?.simulation_mode
-              ? "Mode Simulasi: perubahan hanya sementara di layar."
-              : "Mode Kerja Nyata: tersimpan otomatis di browser Anda."}
+            Seluruh progres aktif tersinkron langsung ke Database Neon tim.
           </span>
           <button
             type="button"
@@ -295,15 +294,15 @@ export function GuideModal() {
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 p-3">
-            <div className="font-semibold text-slate-900">2. Minus &amp; Data Ekstrim</div>
+            <div className="font-semibold text-slate-900">2. Nilai Minus (Rekap KBLI) &amp; Data Per Usaha (Ekstrim / IPAS)</div>
             <p className="mt-0.5 text-xs text-slate-600">
-              Simulasi kewajaran NTB atau ajukan daftar rincian ke Provinsi via Permintaan IPAS, lalu cek usaha angka ekstrim &amp; file balasan IPAS (default remark <span className="font-mono font-semibold">#DC_04</span>).
+              Cek KBLI dengan total NTB minus untuk dimintakan daftar usahanya ke Provinsi lewat Permintaan IPAS, lalu periksa dan beri saran angka perbaikan per individu usaha pada file Data Ekstrim atau balasan IPAS (default remark <span className="font-mono font-semibold">#DC_04</span>).
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 p-3">
             <div className="font-semibold text-slate-900">3. Permintaan Data (IPAS) &amp; Export</div>
             <p className="mt-0.5 text-xs text-slate-600">
-              Setiap keputusan otomatis masuk ke sheet sektor masing-masing. Saat Mode Kerja Nyata aktif, hasil Excel resmi dapat langsung diunduh.
+              Setiap keputusan tersimpan otomatis di Database Neon dan langsung siap diunduh menjadi file Excel resmi per sheet sektor.
             </p>
           </div>
         </div>

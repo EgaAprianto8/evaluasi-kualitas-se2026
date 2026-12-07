@@ -19,6 +19,45 @@ export function fmtPct(value) {
   return `${(Number(value) * 100).toFixed(1).replace(".", ",")}%`;
 }
 
+export function fmtWib(isoOrMs) {
+  if (!isoOrMs) return "-";
+  const d = isoOrMs instanceof Date ? isoOrMs : new Date(isoOrMs);
+  if (Number.isNaN(d.getTime())) return "-";
+  const datePart = new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).format(d);
+  const timePart = new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })
+    .format(d)
+    .replace(".", ":");
+  return `${datePart}, ${timePart} WIB`;
+}
+
+export function fmtDraftNilai(variabel, val) {
+  if (val === null || val === undefined || val === "") return "-";
+  const varText = String(variabel || "");
+  const str = String(val).trim();
+  if (/kbli/i.test(varText) || (typeof val === "string" && /^\d{5}$/.test(str))) {
+    return `KBLI ${str}`;
+  }
+  if (/kategori/i.test(varText)) {
+    return `Kategori ${str}`;
+  }
+  const numVal = typeof val === "number" ? val : /^\d+(\.\d+)?$/.test(str) ? Number(str) : null;
+  if (numVal !== null && Number.isFinite(numVal)) {
+    if (/pekerja|r24|r20/i.test(varText)) return `${fmtRp(numVal)} orang`;
+    return `Rp ${fmtRp(numVal)}`;
+  }
+  return str;
+}
+
 export const KBLI_TIER_LABEL = {
   AUTO_KEEP: { text: "Sesuai Asal", dot: "bg-emerald-500", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
   RULE_KEYWORD: { text: "Kata Kunci", dot: "bg-blue-500", cls: "bg-blue-50 text-blue-700 border-blue-200" },
