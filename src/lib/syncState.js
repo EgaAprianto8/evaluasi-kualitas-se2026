@@ -117,3 +117,145 @@ export function filterDecisionsAgainstSourceDelta({
     removedKonfirmasi,
   };
 }
+
+/** Counts checked KBLI rows matching the currently loaded KBLI file (prevents orphan inflation across DB updates). */
+export function countActiveKbliReviewed(kbliRecords = [], kbliDecisions = {}) {
+  const recs = Array.isArray(kbliRecords) ? kbliRecords : [];
+  if (recs.length === 0) return Object.keys(kbliDecisions || {}).length;
+  let count = 0;
+  for (const r of recs) {
+    if (r?.row_key && kbliDecisions?.[r.row_key]) count += 1;
+  }
+  return count;
+}
+
+/** Applies draft deletion cleanly across konfirmasiDrafts, kbliDecisions, and ekstrimDecisions with ownership checks. */
+export function removeDraftFromLocalState({
+  id,
+  actorName,
+  konfirmasiDrafts = [],
+  kbliDecisions = {},
+  ekstrimDecisions = {},
+}) {
+  const actor = normalizeActorName(actorName);
+  const target = (konfirmasiDrafts || []).find((d) => d.id === id);
+  if (target && isOwnedByOtherActor(target.updated_by_name, actor)) {
+    return {
+      ok: false,
+      reason: `Draft konfirmasi ini dibuat oleh ${target.updated_by_name} dan hanya bisa dihapus olehnya.`,
+      konfirmasiDrafts,
+      kbliDecisions,
+      ekstrimDecisions,
+      canceledKbli: false,
+      canceledEkstrim: false,
+    };
+  }
+
+  const nextKonf = (konfirmasiDrafts || []).filter((d) => d.id !== id);
+  let nextKbli = kbliDecisions || {};
+  let canceledKbli = false;
+  let nextEkstrim = ekstrimDecisions || {};
+  let canceledEkstrim = false;
+
+  if (target?.source === "kbli" && target?.source_key) {
+    const kbliDec = nextKbli[target.source_key];
+    if (kbliDec && isOwnedByOtherActor(kbliDec.updated_by_name, actor)) {
+      return {
+        ok: false,
+        reason: `Keputusan KBLI ini dibuat oleh ${kbliDec.updated_by_name} dan hanya bisa dibatalkan olehnya.`,
+        konfirmasiDrafts,
+        kbliDecisions,
+        ekstrimDecisions,
+        canceledKbli: false,
+        canceledEkstrim: false,
+      };
+    }
+    const hasOtherKbliDraft = nextKonf.some(
+      (d) => d.source === "kbli" && d.source_key === target.source_key
+    );
+    if (!hasOtherKbliDraft && kbliDec) {
+      nextKbli = { ...nextKbli };
+      delete nextKbli[target.source_key];
+      canceledKbli = true;
+    }
+  } else if ((target?.source === "ekstrim" || target?.source === "ipas") && target?.source_key) {
+    const hasOtherEksDraft = nextKonf.some(
+      (d) => (d.source === "ekstrim" || d.source === "ipas") && d.source_key === target.source_key
+    );
+    const eksDec = nextEkstrim[target.source_key];
+    if (!hasOtherEksDraft && eksDec && !isOwnedByOtherActor(eksDec.updated_by_name, actor)) {
+      nextEkstrim = { ...nextEkstrim };
+      delete nextEkstrim[target.source_key];
+      canceledEkstrim = true;
+    }
+  }
+
+  return {
+    ok: true,
+    target,
+    konfirmasiDrafts: nextKonf,
+    kbliDecisions: nextKbli,
+    ekstrimDecisions: nextEkstrim,
+    canceledKbli,
+    canceledEkstrim,
+  };
+}
+
+/** Counts rows per review-status tab from a pre-filtered KBLI record list. */
+export function countKbliReviewTabs(records = [], currentActor = "") {
+  const counts = { ALL: 0, PENDING: 0, MY_REVIEWED: 0, REVIEWED: 0, CHANGED: 0 };
+  for (const r of records || []) {
+    counts.ALL += 1;
+    const dec = r?.decision;
+    if (!dec) {
+      counts.PENDING += 1;
+      continue;
+    }
+    counts.REVIEWED += 1;
+    if (!isOwnedByOtherActor(dec.updated_by_name, currentActor)) {
+      counts.MY_REVIEWED += 1;
+    }
+    if (dec.kbli_final !== r.kbli_asal || dec.kategori_final !== r.kategori_asal) {
+      counts.CHANGED += 1;
+    }
+  }
+  return counts;
+}
+
+/** Filters KBLI rows by review tab and sorts recently reviewed rows first when inspecting completed work. */
+export function filterAndSortKbliRows({
+  records = [],
+  reviewStatus = "PENDING",
+  sortMode = "AUTO",
+  currentActor = "",
+}) {
+  const list = (records || []).filter((r) => {
+    if (!reviewStatus) return true;
+    const dec = r?.decision;
+    if (reviewStatus === "PENDING") return !dec;
+    if (reviewStatus === "REVIEWED") return Boolean(dec);
+    if (reviewStatus === "MY_REVIEWED") {
+      return Boolean(dec && !isOwnedByOtherActor(dec.updated_by_name, currentActor));
+    }
+    if (reviewStatus === "CHANGED") {
+      return Boolean(dec && (dec.kbli_final !== r.kbli_asal || dec.kategori_final !== r.kategori_asal));
+    }
+    return true;
+  });
+
+  const isReviewedTab = reviewStatus === "MY_REVIEWED" || reviewStatus === "REVIEWED" || reviewStatus === "CHANGED";
+  const effectiveSort = sortMode === "AUTO" ? (isReviewedTab ? "RECENT_FIRST" : "EXCEL") : sortMode;
+
+  if (effectiveSort === "RECENT_FIRST") {
+    return [...list].sort((a, b) => {
+      const ta = Date.parse(a?.decision?.updated_at || "") || 0;
+      const tb = Date.parse(b?.decision?.updated_at || "") || 0;
+      if (tb !== ta) return tb - ta;
+      return (a?.excel_row || 0) - (b?.excel_row || 0);
+    });
+  }
+  if (effectiveSort === "NAME_ASC") {
+    return [...list].sort((a, b) => String(a?.nama_usaha || "").localeCompare(String(b?.nama_usaha || ""), "id"));
+  }
+  return list;
+}

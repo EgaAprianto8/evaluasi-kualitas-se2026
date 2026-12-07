@@ -41,9 +41,14 @@ export default function ExportPage() {
   const hasKonfTemplate = Boolean(summary?.inputs?.konfirmasi?.exists);
 
   const handleDelete = async (id) => {
-    await deleteKonfirmasiDraft(id);
+    const res = await deleteKonfirmasiDraft(id);
+    if (!res?.deleted) return;
     if (detailDraft?.id === id) setDetailDraft(null);
-    toast.success("Baris draft dihapus.");
+    toast.success(
+      res.canceled_kbli
+        ? "Draft dihapus & status cek KBLI dikembalikan ke antrean Belum Dicek."
+        : "Baris draft dihapus."
+    );
   };
 
   return (
@@ -441,13 +446,19 @@ export default function ExportPage() {
             )}
 
             <div className="flex justify-between pt-2">
-              <button
-                type="button"
-                onClick={() => handleDelete(detailDraft.id)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 font-medium text-rose-700 hover:bg-rose-100"
-              >
-                <Trash2 className="h-3.5 w-3.5" /> Hapus Draft Ini
-              </button>
+              {isOwnedByOtherActor(detailDraft.updated_by_name, summary?.actor_name) ? (
+                <span className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2 text-xs font-medium text-slate-600">
+                  <Lock className="h-3.5 w-3.5" /> Milik {detailDraft.updated_by_name}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleDelete(detailDraft.id)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 font-medium text-rose-700 hover:bg-rose-100"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Hapus Draft Ini
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setDetailDraft(null)}

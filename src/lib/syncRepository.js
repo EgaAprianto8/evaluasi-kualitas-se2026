@@ -747,27 +747,88 @@ export async function deleteKonfirmasiDraftDb({ id, actorName }) {
   const actor = normalizeActorName(actorName);
   return withTransaction(async (client) => {
     const existingRes = await client.query(
-      `SELECT id, updated_by_name, nama_usaha FROM konfirmasi_drafts WHERE id = $1 AND satker = $2 LIMIT 1`,
+      `SELECT id, source, source_key, updated_by_name, nama_usaha, variabel
+       FROM konfirmasi_drafts
+       WHERE id = $1 AND satker = $2
+       LIMIT 1`,
       [id, SATKER_CODE]
     );
-    if (existingRes.rowCount > 0 && isOwnedByOtherActor(existingRes.rows[0].updated_by_name, actor)) {
+    const existing = existingRes.rows[0];
+    if (existing && isOwnedByOtherActor(existing.updated_by_name, actor)) {
       throw httpError(
         403,
-        `Draft konfirmasi ini dibuat oleh ${existingRes.rows[0].updated_by_name} dan tidak dapat dihapus oleh ${actor}.`
+        `Draft konfirmasi ini dibuat oleh ${existing.updated_by_name} dan tidak dapat dihapus oleh ${actor}.`
       );
     }
+
+    const isKbliSource = existing?.source === "kbli" && Boolean(existing?.source_key);
+    if (isKbliSource) {
+      await assertOwnKbliRows(client, [existing.source_key], actor);
+    }
+
     const res = await client.query(
-      `DELETE FROM konfirmasi_drafts WHERE id = $1 AND satker = $2 RETURNING nama_usaha, variabel`,
+      `DELETE FROM konfirmasi_drafts WHERE id = $1 AND satker = $2 RETURNING nama_usaha, variabel, source, source_key`,
       [id, SATKER_CODE]
     );
+
+    let deletedKbli = 0;
+    let deletedKbliKey = "";
+    if (isKbliSource) {
+      const remainingKbli = await client.query(
+        `SELECT 1 FROM konfirmasi_drafts WHERE satker = $1 AND source = 'kbli' AND source_key = $2 LIMIT 1`,
+        [SATKER_CODE, existing.source_key]
+      );
+      if (remainingKbli.rowCount === 0) {
+        const delKbliRes = await client.query(
+          `DELETE FROM kbli_decisions WHERE satker = $1 AND row_key = $2`,
+          [SATKER_CODE, existing.source_key]
+        );
+        deletedKbli = delKbliRes.rowCount || 0;
+        if (deletedKbli > 0) deletedKbliKey = existing.source_key;
+      }
+    }
+
+    let deletedEkstrim = 0;
+    let deletedEkstrimKey = "";
+    const isEkstrimSource = (existing?.source === "ekstrim" || existing?.source === "ipas") && Boolean(existing?.source_key);
+    if (isEkstrimSource) {
+      const remainingEks = await client.query(
+        `SELECT 1 FROM konfirmasi_drafts WHERE satker = $1 AND source IN ('ekstrim', 'ipas') AND source_key = $2 LIMIT 1`,
+        [SATKER_CODE, existing.source_key]
+      );
+      if (remainingEks.rowCount === 0) {
+        const eksOwnerRes = await client.query(
+          `SELECT updated_by_name FROM ekstrim_decisions WHERE satker = $1 AND row_key = $2 LIMIT 1`,
+          [SATKER_CODE, existing.source_key]
+        );
+        const eksOwner = eksOwnerRes.rows[0]?.updated_by_name;
+        if (!eksOwner || !isOwnedByOtherActor(eksOwner, actor)) {
+          const delEksRes = await client.query(
+            `DELETE FROM ekstrim_decisions WHERE satker = $1 AND row_key = $2`,
+            [SATKER_CODE, existing.source_key]
+          );
+          deletedEkstrim = delEksRes.rowCount || 0;
+          if (deletedEkstrim > 0) deletedEkstrimKey = existing.source_key;
+        }
+      }
+    }
+
     const label = res.rows[0]?.nama_usaha ? ` (${res.rows[0].nama_usaha})` : "";
     await appendSyncLog(client, {
-      actionType: "konfirmasi",
-      summary: `Hapus draft konfirmasi${label}`,
+      actionType: deletedKbli > 0 ? "kbli" : "konfirmasi",
+      summary: deletedKbli > 0 ? `Hapus draft & batalkan cek KBLI${label}` : `Hapus draft konfirmasi${label}`,
       actorName: actor,
     });
     await touchActorLastActive(client, actor);
-    return { deleted: res.rowCount || 0, updated_at: new Date().toISOString(), actor_name: actor };
+    return {
+      deleted: res.rowCount || 0,
+      deleted_kbli: deletedKbli,
+      deleted_kbli_key: deletedKbliKey,
+      deleted_ekstrim: deletedEkstrim,
+      deleted_ekstrim_key: deletedEkstrimKey,
+      updated_at: new Date().toISOString(),
+      actor_name: actor,
+    };
   });
 }
 

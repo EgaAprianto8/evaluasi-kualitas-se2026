@@ -95,12 +95,15 @@ export function buildProgressMonitor({
     entry.last_activity_at = maxIso(entry.last_activity_at, a?.last_active_at || a?.created_at || null);
   }
 
-  // Aggregate KBLI checks per actor and per category
+  // Aggregate KBLI checks per actor and per category (only active dataset rows when loaded)
+  let activeKbliReviewed = 0;
   for (const [rk, dec] of Object.entries(kbliDecisions || {})) {
     if (!dec) continue;
+    const rec = kbliByKey.get(rk);
+    if (kbliByKey.size > 0 && !rec) continue;
+    activeKbliReviewed += 1;
     const ownerName = dec.updated_by_name || DEFAULT_ACTOR_NAME;
     const actor = ensureActor(ownerName, false);
-    const rec = kbliByKey.get(rk);
     const workCat = rec?.kategori_asal || rec?.rec_kategori || dec.kategori_final || "Lainnya";
     const finalKat = dec.kategori_final || rec?.kategori_asal || "";
     const finalKbli = dec.kbli_final || rec?.kbli_asal || "";
@@ -268,14 +271,13 @@ export function buildProgressMonitor({
       return a.kategori.localeCompare(b.kategori);
     });
 
-  const reviewedCount = Object.keys(kbliDecisions || {}).length;
   return {
     overview: {
       total_actors: (teamActors || []).length,
       active_actors_today: actorList.filter((a) => a.active_today).length,
       kbli_total: totalKbliRecords,
-      kbli_reviewed: reviewedCount,
-      kbli_pct: totalKbliRecords > 0 ? (reviewedCount / totalKbliRecords) * 100 : 0,
+      kbli_reviewed: activeKbliReviewed,
+      kbli_pct: totalKbliRecords > 0 ? (activeKbliReviewed / totalKbliRecords) * 100 : 0,
       konfirmasi_total: (konfirmasiDrafts || []).length,
       ipas_drafts_total: (ipasDrafts || []).length,
       ipas_uploads_total: (ipasResultFiles || []).length,

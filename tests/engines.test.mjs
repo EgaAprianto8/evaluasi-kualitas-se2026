@@ -20,11 +20,15 @@ import { parseKonfirmasiWorkbook, exportKonfirmasiBuffer } from "../src/lib/engi
 import { createSessionToken, verifyCredentials, verifySessionToken } from "../src/lib/auth.js";
 import { buildCheckpointPayload, smartMergeCheckpoint } from "../src/lib/engines/checkpointUtils.js";
 import {
+  countActiveKbliReviewed,
+  countKbliReviewTabs,
+  filterAndSortKbliRows,
   filterDecisionsAgainstSourceDelta,
   isOwnedByOtherActor,
   isSameActor,
   isValidSlot,
   normalizeActorName,
+  removeDraftFromLocalState,
 } from "../src/lib/syncState.js";
 import { buildProgressMonitor } from "../src/lib/monitorStats.js";
 import { fmtDraftNilai, fmtRelativeAge, getFileFreshness } from "../src/lib/formatters.js";
@@ -519,4 +523,302 @@ test("Actor ownership locks and Monitor Progress stats aggregate per account & K
   assert.equal(catG.total, 2);
   assert.equal(catG.reviewed, 1);
   assert.equal(catG.actors[0].name, "Ega");
+});
+
+test("Deleting KBLI draft from Export cascades cleanly to KBLI queue, counts, and Monitor Progress", () => {
+  const kbliRecords = [
+    { row_key: "m1|1", assignment_id: "m1", index1: "1", nama_usaha: "KONSULTAN MAJU", kategori_asal: "M", kbli_asal: "70209" },
+    { row_key: "m2|1", assignment_id: "m2", index1: "1", nama_usaha: "ARSITEK KARYA", kategori_asal: "M", kbli_asal: "71101" },
+  ];
+  const initialKbliDecisions = {
+    "m1|1": {
+      status_verifikasi: "Sudah Verifikasi (Usulan)",
+      kategori_final: "M",
+      kbli_final: "69200",
+      updated_by_name: "Ega",
+      updated_at: "2026-12-07T11:00:00+07:00",
+    },
+  };
+  const initialKonfDrafts = [
+    {
+      id: "kbli_m1",
+      source: "kbli",
+      source_key: "m1|1",
+      id_assignment: "m1",
+      nama_usaha: "KONSULTAN MAJU",
+      variabel: "[Blok II] R13g. Kode KBLI",
+      updated_by_name: "Ega",
+    },
+    {
+      id: "eks_x1_a",
+      source: "ekstrim",
+      source_key: "x1|1",
+      id_assignment: "x1",
+      nama_usaha: "WARUNG SEJAHTERA",
+      variabel: "[Blok II] R27a. Pendapatan",
+      updated_by_name: "Ega",
+    },
+    {
+      id: "eks_x1_b",
+      source: "ekstrim",
+      source_key: "x1|1",
+      id_assignment: "x1",
+      nama_usaha: "WARUNG SEJAHTERA",
+      variabel: "[Blok II] R24a1. Pekerja laki-laki",
+      updated_by_name: "Ega",
+    },
+  ];
+  const initialEkstrimDecisions = {
+    "x1|1": { catatan: "Sesuai wajar", updated_by_name: "Ega" },
+  };
+
+  assert.equal(countActiveKbliReviewed(kbliRecords, initialKbliDecisions), 1);
+
+  // Another actor cannot cancel Ega's draft
+  const denied = removeDraftFromLocalState({
+    id: "kbli_m1",
+    actorName: "Siti",
+    konfirmasiDrafts: initialKonfDrafts,
+    kbliDecisions: initialKbliDecisions,
+    ekstrimDecisions: initialEkstrimDecisions,
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(Object.keys(denied.kbliDecisions).length, 1);
+
+  // Ega deletes KBLI draft -> returns KBLI row to PENDING and decrements count to 0
+  const afterDelKbli = removeDraftFromLocalState({
+    id: "kbli_m1",
+    actorName: "Ega",
+    konfirmasiDrafts: initialKonfDrafts,
+    kbliDecisions: initialKbliDecisions,
+    ekstrimDecisions: initialEkstrimDecisions,
+  });
+  assert.equal(afterDelKbli.ok, true);
+  assert.equal(afterDelKbli.canceledKbli, true);
+  assert.equal(afterDelKbli.kbliDecisions["m1|1"], undefined);
+  assert.equal(countActiveKbliReviewed(kbliRecords, afterDelKbli.kbliDecisions), 0);
+
+  const monAfterDel = buildProgressMonitor({
+    teamActors: [{ name: "Ega" }],
+    currentActor: "Ega",
+    kbliRecords,
+    kbliDecisions: afterDelKbli.kbliDecisions,
+    konfirmasiDrafts: afterDelKbli.konfirmasiDrafts,
+  });
+  assert.equal(monAfterDel.overview.kbli_reviewed, 0);
+  const catM = monAfterDel.categories.find((c) => c.kategori === "M");
+  assert.equal(catM.reviewed, 0);
+  assert.equal(catM.pending, 2);
+
+  // Deleting first of two Ekstrim drafts keeps ekstrimDecisions; deleting last removes it
+  const afterDelEks1 = removeDraftFromLocalState({
+    id: "eks_x1_a",
+    actorName: "Ega",
+    konfirmasiDrafts: afterDelKbli.konfirmasiDrafts,
+    kbliDecisions: afterDelKbli.kbliDecisions,
+    ekstrimDecisions: afterDelKbli.ekstrimDecisions,
+  });
+  assert.equal(afterDelEks1.canceledEkstrim, false);
+  assert.ok(afterDelEks1.ekstrimDecisions["x1|1"]);
+
+  const afterDelEks2 = removeDraftFromLocalState({
+    id: "eks_x1_b",
+    actorName: "Ega",
+    konfirmasiDrafts: afterDelEks1.konfirmasiDrafts,
+    kbliDecisions: afterDelEks1.kbliDecisions,
+    ekstrimDecisions: afterDelEks1.ekstrimDecisions,
+  });
+  assert.equal(afterDelEks2.canceledEkstrim, true);
+  assert.equal(afterDelEks2.ekstrimDecisions["x1|1"], undefined);
+});
+
+test("Updating source Excel files mid-workflow preserves teammates active progress & exports shifted rows cleanly", async () => {
+  // Simulate newer 3206.xlsx where row order shifted, A2 is verified in Excel, A3 was removed upstream, and A1/A4 stay pending
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Sheet1");
+  const header = new Array(28).fill("");
+  header[0] = "Assignment ID";
+  header[1] = "Index 1";
+  header[6] = "Nama Usaha";
+  header[14] = "Kategori Asal";
+  header[15] = "KBLI Asal";
+  header[19] = "Kegiatan";
+  header[20] = "Produk";
+  header[24] = "Status Verifikasi";
+  header[26] = "Kategori Final";
+  header[27] = "KBLI Final";
+  ws.addRow(header);
+
+  const mkRow = (aid, idx1, nama, kat, kbli, status = "Belum Verifikasi", katFin = "", kbliFin = "") => {
+    const r = new Array(28).fill("");
+    r[0] = aid;
+    r[1] = idx1;
+    r[6] = nama;
+    r[14] = kat;
+    r[15] = kbli;
+    r[19] = "PERDAGANGAN";
+    r[20] = "SEMBAKO";
+    r[24] = status;
+    r[26] = katFin;
+    r[27] = kbliFin;
+    return r;
+  };
+  // Note A4 moved to top row (excel_row 2) while A1 shifted down
+  ws.addRow(mkRow("A4", "1", "TOKO BUDI", "G", "47111"));
+  ws.addRow(mkRow("A2", "1", "WARUNG DONE", "I", "56101", "Sudah Verifikasi", "I", "56102"));
+  ws.addRow(mkRow("A1", "1", "BENGKEL EGA", "G", "45201"));
+
+  const newKbliBuf = await wb.xlsx.writeBuffer();
+  const parsedNewKbli = await parseKbliWorkbook(newKbliBuf);
+
+  const existingKbliDecisions = {
+    "A1|1": { status_verifikasi: "Sudah Verifikasi (Usulan)", kategori_final: "G", kbli_final: "45405", updated_by_name: "Ega" },
+    "A2|1": { status_verifikasi: "Sudah Verifikasi (Usulan)", kategori_final: "I", kbli_final: "56102", updated_by_name: "Ega" },
+    "A3|1": { status_verifikasi: "Sudah Verifikasi (Tetap)", kategori_final: "M", kbli_final: "70209", updated_by_name: "Siti" },
+    "A4|1": { status_verifikasi: "Sudah Verifikasi (Usulan)", kategori_final: "G", kbli_final: "47211", updated_by_name: "Budi" },
+  };
+  const existingKonfDrafts = [
+    { id: "d1", source: "kbli", source_key: "A1|1", id_assignment: "A1", variabel: "[Blok II] R13g. Kode KBLI", updated_by_name: "Ega" },
+    { id: "d2", source: "kbli", source_key: "A2|1", id_assignment: "A2", variabel: "[Blok II] R13g. Kode KBLI", updated_by_name: "Siti" },
+    { id: "d3", source: "ekstrim", source_key: "A5|1", id_assignment: "A5", variabel: "[Blok II] R27a. Pendapatan", updated_by_name: "Budi" },
+  ];
+
+  const delta = filterDecisionsAgainstSourceDelta({
+    kbliDecisions: existingKbliDecisions,
+    konfirmasiDrafts: existingKonfDrafts,
+    parsedKbli: parsedNewKbli,
+    parsedKonf: { existing_keys: ["a2|[blok ii] r13g. kode kbli"] },
+  });
+
+  // Settled rows pruned; active unverified teammate progress stays intact with ownership
+  assert.equal(delta.removedKbli, 1);
+  assert.equal(delta.removedKonfirmasi, 1);
+  assert.equal(delta.kbliDecisions["A1|1"]?.updated_by_name, "Ega");
+  assert.equal(delta.kbliDecisions["A4|1"]?.updated_by_name, "Budi");
+  assert.equal(delta.kbliDecisions["A2|1"], undefined);
+  assert.deepEqual(
+    delta.konfirmasiDrafts.map((d) => d.id),
+    ["d1", "d3"]
+  );
+
+  // Active count & monitor ignore dropped A3|1 so there is no inflated progress or "1 / 0" category
+  assert.equal(countActiveKbliReviewed(parsedNewKbli.records, delta.kbliDecisions), 2);
+  const mon = buildProgressMonitor({
+    teamActors: [{ name: "Ega" }, { name: "Budi" }, { name: "Siti" }],
+    currentActor: "Ega",
+    kbliRecords: parsedNewKbli.records,
+    kbliDecisions: delta.kbliDecisions,
+    konfirmasiDrafts: delta.konfirmasiDrafts,
+  });
+  assert.equal(mon.overview.kbli_total, 3);
+  assert.equal(mon.overview.kbli_reviewed, 2);
+  assert.equal(mon.categories.find((c) => c.kategori === "M"), undefined);
+
+  // Exporting preserved decisions against shifted newKbliBuf writes to the right shifted Excel rows
+  const exp = await exportVerifiedKbliBuffer(newKbliBuf, parsedNewKbli.records, delta.kbliDecisions, { onlyReviewed: true });
+  assert.equal(exp.updated_count, 2);
+  const wbExp = new ExcelJS.Workbook();
+  await wbExp.xlsx.load(exp.buffer);
+  const wsExp = wbExp.getWorksheet("Sheet1");
+  assert.equal(wsExp.getCell(2, 1).value, "A4");
+  assert.equal(wsExp.getCell(2, 28).value, "47211");
+  assert.equal(wsExp.getCell(3, 1).value, "A1");
+  assert.equal(wsExp.getCell(3, 28).value, "45405");
+});
+
+test("KBLI status tab counts and recent-first sorting highlight newest checked items cleanly", () => {
+  const rows = [
+    {
+      row_key: "r1|1",
+      excel_row: 2,
+      nama_usaha: "USAHA PERTAMA",
+      kategori_asal: "G",
+      kbli_asal: "47111",
+      decision: null,
+    },
+    {
+      row_key: "r2|1",
+      excel_row: 3,
+      nama_usaha: "BENGKEL LAMA",
+      kategori_asal: "G",
+      kbli_asal: "45201",
+      decision: {
+        kategori_final: "G",
+        kbli_final: "45201",
+        updated_by_name: "Ega",
+        updated_at: "2026-12-07T08:00:00+07:00",
+      },
+    },
+    {
+      row_key: "r3|1",
+      excel_row: 4,
+      nama_usaha: "KONSULTAN SITI",
+      kategori_asal: "M",
+      kbli_asal: "70209",
+      decision: {
+        kategori_final: "M",
+        kbli_final: "69200",
+        updated_by_name: "Siti",
+        updated_at: "2026-12-07T11:30:00+07:00",
+      },
+    },
+    {
+      row_key: "r4|1",
+      excel_row: 5,
+      nama_usaha: "WARUNG BARU EGA",
+      kategori_asal: "I",
+      kbli_asal: "56101",
+      decision: {
+        kategori_final: "I",
+        kbli_final: "56210",
+        updated_by_name: "ega",
+        updated_at: "2026-12-07T13:15:00+07:00",
+      },
+    },
+  ];
+
+  const counts = countKbliReviewTabs(rows, "Ega");
+  assert.deepEqual(counts, {
+    ALL: 4,
+    PENDING: 1,
+    MY_REVIEWED: 2,
+    REVIEWED: 3,
+    CHANGED: 2,
+  });
+
+  // Auto mode in MY_REVIEWED puts newest Ega check ("r4|1") first even though its excel_row is larger
+  const myRecent = filterAndSortKbliRows({
+    records: rows,
+    reviewStatus: "MY_REVIEWED",
+    sortMode: "AUTO",
+    currentActor: "Ega",
+  });
+  assert.deepEqual(
+    myRecent.map((r) => r.row_key),
+    ["r4|1", "r2|1"]
+  );
+
+  // Explicit EXCEL mode restores Excel row ordering
+  const myExcel = filterAndSortKbliRows({
+    records: rows,
+    reviewStatus: "MY_REVIEWED",
+    sortMode: "EXCEL",
+    currentActor: "Ega",
+  });
+  assert.deepEqual(
+    myExcel.map((r) => r.row_key),
+    ["r2|1", "r4|1"]
+  );
+
+  // REVIEWED tab includes teammates sorted newest first
+  const teamRecent = filterAndSortKbliRows({
+    records: rows,
+    reviewStatus: "REVIEWED",
+    sortMode: "AUTO",
+    currentActor: "Ega",
+  });
+  assert.deepEqual(
+    teamRecent.map((r) => r.row_key),
+    ["r4|1", "r3|1", "r2|1"]
+  );
 });

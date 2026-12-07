@@ -31,10 +31,12 @@ import { loadAllInputFilesIdb, saveInputFileIdb } from "@/lib/engines/storageIdb
 import { triggerBlobDownload } from "@/lib/engines/checkpointUtils";
 import {
   buildEmptyInputsMeta,
+  countActiveKbliReviewed,
   filterDecisionsAgainstSourceDelta,
   isOwnedByOtherActor,
   makeSyncId,
   normalizeActorName,
+  removeDraftFromLocalState,
 } from "@/lib/syncState";
 
 const SessionContext = createContext(null);
@@ -733,12 +735,14 @@ export function SessionProvider({ children }) {
       let nextKonf = [...prevKonf];
       const addedDecisions = [];
       const addedKonfDrafts = [];
+      const newlyReviewedKeys = [];
       let applied = 0;
 
       for (const rk of keys) {
         const rec = kbliByKey.get(rk);
         if (!rec) continue;
         if (isOwnedByOtherActor(nextKbli[rk]?.updated_by_name, actor)) continue;
+        if (!prevKbli[rk]) newlyReviewedKeys.push(rk);
 
         let kbliTarget = "";
         let katTarget = "";
@@ -803,7 +807,7 @@ export function SessionProvider({ children }) {
           }),
         });
         recordLocalLog("kbli", label, res.updated_at, actor);
-        return { applied };
+        return { applied, newlyReviewedKeys };
       } catch (err) {
         setKbliDecisions(prevKbli);
         setKonfirmasiDrafts(prevKonf);
@@ -973,26 +977,62 @@ export function SessionProvider({ children }) {
     async (id) => {
       const actor = normalizeActorName(actorName);
       const prevKonf = konfirmasiDrafts;
-      const target = prevKonf.find((d) => d.id === id);
-      if (target && isOwnedByOtherActor(target.updated_by_name, actor)) {
-        toast.error(`Draft konfirmasi ini dibuat oleh ${target.updated_by_name} dan hanya bisa dihapus olehnya.`);
-        return;
+      const prevKbli = kbliDecisions;
+      const prevEkstrim = ekstrimDecisions;
+      const localResult = removeDraftFromLocalState({
+        id,
+        actorName: actor,
+        konfirmasiDrafts: prevKonf,
+        kbliDecisions: prevKbli,
+        ekstrimDecisions: prevEkstrim,
+      });
+      if (!localResult.ok) {
+        toast.error(localResult.reason);
+        return { deleted: 0, canceled_kbli: false };
       }
-      const nextKonf = prevKonf.filter((d) => d.id !== id);
-      setKonfirmasiDrafts(nextKonf);
+
+      setKonfirmasiDrafts(localResult.konfirmasiDrafts);
+      if (localResult.kbliDecisions !== prevKbli) setKbliDecisions(localResult.kbliDecisions);
+      if (localResult.ekstrimDecisions !== prevEkstrim) setEkstrimDecisions(localResult.ekstrimDecisions);
 
       try {
         const res = await apiJson(`/api/sync/konfirmasi?id=${encodeURIComponent(id)}`, {
           method: "DELETE",
           body: JSON.stringify({ id, actor_name: actor }),
         });
-        recordLocalLog("konfirmasi", "Hapus draft Konfirmasi Data", res.updated_at, actor);
+        const actuallyCanceledKbli = localResult.canceledKbli || (res.deleted_kbli || 0) > 0;
+        if (res.deleted_kbli_key) {
+          setKbliDecisions((curr) => {
+            if (!(res.deleted_kbli_key in curr)) return curr;
+            const copy = { ...curr };
+            delete copy[res.deleted_kbli_key];
+            return copy;
+          });
+        }
+        if (res.deleted_ekstrim_key) {
+          setEkstrimDecisions((curr) => {
+            if (!(res.deleted_ekstrim_key in curr)) return curr;
+            const copy = { ...curr };
+            delete copy[res.deleted_ekstrim_key];
+            return copy;
+          });
+        }
+        recordLocalLog(
+          actuallyCanceledKbli ? "kbli" : "konfirmasi",
+          actuallyCanceledKbli ? "Hapus draft & batalkan cek KBLI" : "Hapus draft Konfirmasi Data",
+          res.updated_at,
+          actor
+        );
+        return { deleted: res.deleted || 1, canceled_kbli: actuallyCanceledKbli };
       } catch (err) {
         setKonfirmasiDrafts(prevKonf);
+        setKbliDecisions(prevKbli);
+        setEkstrimDecisions(prevEkstrim);
         toast.error(err.message || "Gagal menghapus draft dari database.");
+        return { deleted: 0, canceled_kbli: false, error: true };
       }
     },
-    [actorName, konfirmasiDrafts, recordLocalLog]
+    [actorName, konfirmasiDrafts, kbliDecisions, ekstrimDecisions, recordLocalLog]
   );
 
   const addIpasDraft = useCallback(
@@ -1336,6 +1376,8 @@ export function SessionProvider({ children }) {
       ),
     }));
 
+    const activeKbliReviewed = countActiveKbliReviewed(kRecs, kbliDecisions);
+
     return {
       satker: SATKER_CODE,
       satker_name: SATKER_NAME,
@@ -1347,7 +1389,7 @@ export function SessionProvider({ children }) {
       inputs: inputMeta,
       kbli: {
         ...(kbliData.summary || {}),
-        reviewed_in_session: Object.keys(kbliDecisions).length,
+        reviewed_in_session: activeKbliReviewed,
       },
       ntb: ntbData.summary || {},
       ekstrim: ekstrimData.summary || {},

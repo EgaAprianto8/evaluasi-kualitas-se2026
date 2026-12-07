@@ -6,13 +6,21 @@ import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
 import { NTB_RATIO_RANGES } from "@/lib/engines/constants";
 import { inferPreferredCategory, searchMasterKbli } from "@/lib/engines/kbliMaster";
-import { KBLI_ERROR_LABEL, KBLI_TIER_LABEL } from "@/lib/formatters";
-import { isOwnedByOtherActor } from "@/lib/syncState";
+import { fmtRelativeAge, fmtWib, KBLI_ERROR_LABEL, KBLI_TIER_LABEL } from "@/lib/formatters";
+import { countKbliReviewTabs, filterAndSortKbliRows, isOwnedByOtherActor } from "@/lib/syncState";
 import Badge from "@/components/Badge";
 import Modal from "@/components/Modal";
 import TablePagination from "@/components/TablePagination";
 
 const CATEGORY_LIST = "ABCDEFGHIJKLMNOPQRSTUV".split("");
+
+const REVIEW_TABS = [
+  { key: "PENDING", label: "Belum Dicek", activeCls: "bg-orange-600 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
+  { key: "MY_REVIEWED", label: "Sudah Saya Cek", activeCls: "bg-emerald-600 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
+  { key: "REVIEWED", label: "Sudah Dicek Tim", activeCls: "bg-slate-900 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
+  { key: "CHANGED", label: "Hanya yang Diubah", activeCls: "bg-blue-600 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
+  { key: "", label: "Semua", activeCls: "bg-slate-800 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
+];
 
 export default function KbliPage() {
   const {
@@ -28,6 +36,7 @@ export default function KbliPage() {
 
   const [q, setQ] = useState("");
   const [reviewStatus, setReviewStatus] = useState("PENDING");
+  const [sortMode, setSortMode] = useState("AUTO");
   const [recTier, setRecTier] = useState("");
   const [jenisError, setJenisError] = useState("");
   const [kategoriAsal, setKategoriAsal] = useState("");
@@ -62,32 +71,38 @@ export default function KbliPage() {
       .map(([kode, count]) => ({ kode, count }));
   }, [allRecords, kategoriAsal]);
 
-  const filtered = useMemo(() => {
+  const baseFiltered = useMemo(() => {
     const ql = q.trim().toLowerCase();
     return allRecords.filter((r) => {
       if (jenisError && r.jenis_error !== jenisError) return false;
       if (recTier && r.rec_tier !== recTier) return false;
       if (kategoriAsal && r.kategori_asal !== kategoriAsal && r.rec_kategori !== kategoriAsal) return false;
       if (kodeKbliFilter && r.kbli_asal !== kodeKbliFilter && r.rec_kbli !== kodeKbliFilter) return false;
-      const dec = r.decision;
-      if (reviewStatus === "REVIEWED" && !dec) return false;
-      if (reviewStatus === "MY_REVIEWED" && (!dec || isOwnedByOtherActor(dec.updated_by_name, currentActor))) {
-        return false;
-      }
-      if (reviewStatus === "PENDING" && dec) return false;
-      if (
-        reviewStatus === "CHANGED" &&
-        !(dec && (dec.kbli_final !== r.kbli_asal || dec.kategori_final !== r.kategori_asal))
-      ) {
-        return false;
-      }
       if (ql) {
         const blob = `${r.assignment_id} ${r.nama_usaha} ${r.kegiatan} ${r.produk} ${r.kbli_asal} ${r.rec_kbli}`.toLowerCase();
         if (!blob.includes(ql)) return false;
       }
       return true;
     });
-  }, [allRecords, q, reviewStatus, recTier, jenisError, kategoriAsal, kodeKbliFilter, currentActor]);
+  }, [allRecords, q, recTier, jenisError, kategoriAsal, kodeKbliFilter]);
+
+  const tabCounts = useMemo(
+    () => countKbliReviewTabs(baseFiltered, currentActor),
+    [baseFiltered, currentActor]
+  );
+
+  const filtered = useMemo(
+    () =>
+      filterAndSortKbliRows({
+        records: baseFiltered,
+        reviewStatus,
+        sortMode,
+        currentActor,
+      }),
+    [baseFiltered, reviewStatus, sortMode, currentActor]
+  );
+
+  const hiddenByReviewStatusCount = reviewStatus && filtered.length === 0 ? baseFiltered.length : 0;
 
   const total = filtered.length;
   const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
@@ -109,6 +124,7 @@ export default function KbliPage() {
   }, [activeRow]);
 
   const handleSaveDecision = async (row, kbli, kat, statusVerif, remark, reasonText, sync = true) => {
+    const hadPrevDecision = Boolean(row.decision);
     try {
       await saveKbliDecision({
         row_key: row.row_key,
@@ -119,7 +135,17 @@ export default function KbliPage() {
         alasan: reasonText,
         sync_konfirmasi: sync,
       });
-      toast.success(`Tersimpan: ${row.nama_usaha} → ${kat} ${kbli}`);
+      toast.success(`Tersimpan: ${row.nama_usaha} → ${kat} ${kbli}`, {
+        duration: 6000,
+        action: !hadPrevDecision
+          ? {
+              label: "Urungkan",
+              onClick: () => {
+                handleUndoDecision(row);
+              },
+            }
+          : undefined,
+      });
       setActiveRow(null);
     } catch (err) {
       toast.error(err.message);
@@ -187,10 +213,25 @@ export default function KbliPage() {
     try {
       const res = await applySelectedKbliDecisions(targetKeys, actionType);
       setSelectedKeys(new Set());
+      const undoKeys = res.newlyReviewedKeys || [];
       toast.success(
         actionType === "KEEP_ORIGINAL"
           ? `${res.applied || 0} usaha terpilih ditetapkan Tetap.`
-          : `${res.applied || 0} usaha terpilih menerima saran.`
+          : `${res.applied || 0} usaha terpilih menerima saran.`,
+        {
+          duration: 6000,
+          action:
+            undoKeys.length > 0
+              ? {
+                  label: "Urungkan",
+                  onClick: () => {
+                    deleteKbliDecisionsBatch(undoKeys)
+                      .then(() => toast.success(`${undoKeys.length} keputusan dibatalkan.`))
+                      .catch((e) => toast.error(e.message || "Gagal membatalkan keputusan."));
+                  },
+                }
+              : undefined,
+        }
       );
     } catch (err) {
       toast.error(err.message || "Gagal menyimpan pilihan ke database.");
@@ -248,7 +289,50 @@ export default function KbliPage() {
         </div>
       </div>
 
-      <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-3.5">
+      <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Status pemeriksaan KBLI">
+            {REVIEW_TABS.map((tab) => {
+              const active = reviewStatus === tab.key;
+              const count = tab.key ? tabCounts[tab.key] || 0 : tabCounts.ALL || 0;
+              return (
+                <button
+                  key={tab.key || "ALL"}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    setReviewStatus(tab.key);
+                    setSelectedKeys(new Set());
+                    setPage(1);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                    active
+                      ? tab.activeCls
+                      : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                      active ? tab.badgeCls : "bg-white text-slate-500 border border-slate-200"
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {(reviewStatus === "MY_REVIEWED" || reviewStatus === "REVIEWED" || reviewStatus === "CHANGED") &&
+            sortMode === "AUTO" && (
+              <span className="text-[11px] font-medium text-emerald-700">
+                Terbaru dikerjakan ditampilkan paling atas
+              </span>
+            )}
+        </div>
+
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
           <div className="relative lg:col-span-2">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
@@ -265,35 +349,36 @@ export default function KbliPage() {
           </div>
 
           <select
-            value={reviewStatus}
-            onChange={(e) => {
-              setReviewStatus(e.target.value);
-              setPage(1);
-            }}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none focus:border-orange-400"
-          >
-            <option value="">Semua Status Cek</option>
-            <option value="PENDING">Belum Dicek</option>
-            <option value="MY_REVIEWED">Sudah Saya Cek</option>
-            <option value="REVIEWED">Sudah Dicek (Semua Tim)</option>
-            <option value="CHANGED">Hanya yang Diubah</option>
-          </select>
-
-          <select
             value={recTier}
             onChange={(e) => {
               setRecTier(e.target.value);
               setPage(1);
             }}
+            aria-label="Filter Status Saran"
             className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none focus:border-orange-400"
           >
-            <option value="">Semua Status</option>
+            <option value="">Semua Status Saran</option>
             <option value="AUTO_KEEP">Sudah Cocok</option>
             <option value="RULE_KEYWORD">Saran Otomatis</option>
             <option value="HIGH_SUGGEST">Saran Kuat</option>
             <option value="SUGGEST_13B">Sesuai Kategori</option>
             <option value="NEEDS_REVIEW">Perlu Cek</option>
             <option value="INVALID_ASAL">Kode Kosong</option>
+          </select>
+
+          <select
+            value={sortMode}
+            onChange={(e) => {
+              setSortMode(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Urutkan Daftar"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none focus:border-orange-400"
+          >
+            <option value="AUTO">Urutan Otomatis (Terbaru / Excel)</option>
+            <option value="RECENT_FIRST">Terbaru Dikerjakan</option>
+            <option value="EXCEL">Urutan Excel Asli</option>
+            <option value="NAME_ASC">Nama Usaha (A–Z)</option>
           </select>
         </div>
 
@@ -346,12 +431,13 @@ export default function KbliPage() {
             <option value="LAYER_3">Cek Kesesuaian Kegiatan</option>
           </select>
 
-          {(q || reviewStatus !== "PENDING" || recTier || jenisError || kategoriAsal || kodeKbliFilter) && (
+          {(q || reviewStatus !== "PENDING" || sortMode !== "AUTO" || recTier || jenisError || kategoriAsal || kodeKbliFilter) && (
             <button
               type="button"
               onClick={() => {
                 setQ("");
                 setReviewStatus("PENDING");
+                setSortMode("AUTO");
                 setRecTier("");
                 setJenisError("");
                 setKategoriAsal("");
@@ -456,8 +542,25 @@ export default function KbliPage() {
                 </tr>
               ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
-                    Tidak ada usaha yang cocok dengan filter ini.
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                    <div>Tidak ada usaha yang cocok dengan filter status saat ini.</div>
+                    {hiddenByReviewStatusCount > 0 && (
+                      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2 text-xs">
+                        <span className="text-slate-600">
+                          Ditemukan <b>{hiddenByReviewStatusCount}</b> usaha cocok pada status cek lainnya (Sudah Dicek / Milik Saya / Diubah).
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReviewStatus("");
+                            setPage(1);
+                          }}
+                          className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 font-semibold text-blue-700 hover:bg-blue-100"
+                        >
+                          Tampilkan Semua Status
+                        </button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -566,11 +669,15 @@ export default function KbliPage() {
                                 : `${dec.kategori_final} ${dec.kbli_final}`}
                             </span>
                             {dec.updated_by_name && (
-                              <div className="inline-flex items-center gap-1 text-[10px] text-slate-400">
+                              <div
+                                className="inline-flex flex-wrap items-center gap-1 text-[10px] text-slate-400"
+                                title={dec.updated_at ? fmtWib(dec.updated_at) : undefined}
+                              >
                                 {lockedByOther && <Lock className="h-2.5 w-2.5 text-amber-600" />}
                                 <span>
                                   Oleh: {dec.updated_by_name}
                                   {lockedByOther ? " (Terkunci)" : ""}
+                                  {dec.updated_at ? ` · ${fmtRelativeAge(dec.updated_at)}` : ""}
                                 </span>
                               </div>
                             )}
