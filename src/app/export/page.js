@@ -1,12 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { Download, CheckCircle2, AlertCircle, Trash2, Upload, Eye } from "lucide-react";
+import { Download, CheckCircle2, AlertCircle, Trash2, Upload, Eye, Lock } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
+import { isOwnedByOtherActor } from "@/lib/syncState";
 import { fmtDraftNilai, fmtWib } from "@/lib/formatters";
 import Badge from "@/components/Badge";
 import Modal from "@/components/Modal";
+import TablePagination from "@/components/TablePagination";
 
 const SOURCE_LABEL = {
   kbli: "Menu Cek KBLI",
@@ -20,6 +22,8 @@ export default function ExportPage() {
   const [selectedSheet, setSelectedSheet] = useState("");
   const [showExisting, setShowExisting] = useState(false);
   const [detailDraft, setDetailDraft] = useState(null);
+  const [draftPage, setDraftPage] = useState(1);
+  const [draftPageSize, setDraftPageSize] = useState(25);
 
   const sheets = summary?.constants?.pjk_sheets || [];
   const allDrafts = summary?.datasets?.konfirmasiDrafts || [];
@@ -28,6 +32,9 @@ export default function ExportPage() {
   const drafts = allDrafts.filter(
     (d) => !selectedSheet || (d.validation?.target_sheet || d.target_sheet) === selectedSheet
   );
+  const totalDraftPages = Math.max(1, Math.ceil(drafts.length / Math.max(1, draftPageSize)));
+  const safeDraftPage = Math.min(draftPage, totalDraftPages);
+  const pagedDrafts = drafts.slice((safeDraftPage - 1) * draftPageSize, safeDraftPage * draftPageSize);
   const existing3206 = Object.entries(existingBySheet).flatMap(([sheet, rows]) =>
     (rows || []).filter((r) => r.is_3206).map((r) => ({ ...r, sheet }))
   );
@@ -44,7 +51,7 @@ export default function ExportPage() {
       <div>
         <h1 className="text-xl font-bold text-slate-900">Hasil &amp; Export File</h1>
         <p className="mt-0.5 text-sm text-slate-500">
-          Kumpulan perbaikan siap diunduh menjadi file Excel resmi sesuai template Provinsi (tersinkron dengan Database Neon).
+          Kumpulan perbaikan siap diunduh menjadi file Excel resmi sesuai template Provinsi.
         </p>
       </div>
 
@@ -147,7 +154,10 @@ export default function ExportPage() {
           <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
-              onClick={() => setSelectedSheet("")}
+              onClick={() => {
+                setSelectedSheet("");
+                setDraftPage(1);
+              }}
               className={`rounded-full px-3 py-1 text-xs font-medium ${
                 selectedSheet === "" ? "bg-orange-600 text-white" : "bg-slate-100 text-slate-600"
               }`}
@@ -163,7 +173,10 @@ export default function ExportPage() {
                 <button
                   key={sh}
                   type="button"
-                  onClick={() => setSelectedSheet(sh)}
+                  onClick={() => {
+                    setSelectedSheet(sh);
+                    setDraftPage(1);
+                  }}
                   className={`rounded-full px-3 py-1 text-xs font-medium ${
                     selectedSheet === sh
                       ? "bg-orange-600 text-white"
@@ -194,7 +207,7 @@ export default function ExportPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {drafts.map((d) => {
+                {pagedDrafts.map((d) => {
                   const val = d.validation || {};
                   const hasAsal = d.nilai_asal !== null && d.nilai_asal !== undefined && d.nilai_asal !== "";
                   return (
@@ -247,14 +260,23 @@ export default function ExportPage() {
                           >
                             <Eye className="h-3.5 w-3.5" /> Detail
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(d.id)}
-                            className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
-                            title="Hapus"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          {isOwnedByOtherActor(d.updated_by_name, summary?.actor_name) ? (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] text-slate-500"
+                              title={`Milik ${d.updated_by_name} — tidak dapat dihapus oleh akun lain`}
+                            >
+                              <Lock className="h-3 w-3" />
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(d.id)}
+                              className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
+                              title="Hapus draft saya"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -262,6 +284,15 @@ export default function ExportPage() {
                 })}
               </tbody>
             </table>
+            <TablePagination
+              totalItems={drafts.length}
+              page={safeDraftPage}
+              pageSize={draftPageSize}
+              pageSizeOptions={[25, 50, 100, 200]}
+              onPageChange={setDraftPage}
+              onPageSizeChange={setDraftPageSize}
+              itemLabel="baris"
+            />
           </div>
         )}
       </section>

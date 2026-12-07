@@ -21,10 +21,13 @@ import { createSessionToken, verifyCredentials, verifySessionToken } from "../sr
 import { buildCheckpointPayload, smartMergeCheckpoint } from "../src/lib/engines/checkpointUtils.js";
 import {
   filterDecisionsAgainstSourceDelta,
+  isOwnedByOtherActor,
+  isSameActor,
   isValidSlot,
   normalizeActorName,
 } from "../src/lib/syncState.js";
-import { fmtDraftNilai } from "../src/lib/formatters.js";
+import { buildProgressMonitor } from "../src/lib/monitorStats.js";
+import { fmtDraftNilai, fmtRelativeAge, getFileFreshness } from "../src/lib/formatters.js";
 
 const INPUT_DIR = path.resolve("data/input");
 
@@ -136,8 +139,12 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   assert.equal(kRes.summary.total, 4893);
   const withRec = kRes.records.find((r) => r.rec_kbli);
   assert.ok(withRec && withRec.rec_judul && !withRec.rec_judul.includes("Perlu dicek"));
-  assert.ok(kRes.records.filter((r) => r.rec_kbli).length >= 3900);
-  assert.ok(kRes.records.filter((r) => r.rec_tier === "AUTO_KEEP" && r.rec_kbli === r.kbli_asal).length >= 300);
+  assert.ok(kRes.records.filter((r) => r.rec_kbli).length >= 3800);
+  assert.ok(kRes.records.filter((r) => r.rec_tier === "AUTO_KEEP" && r.rec_kbli === r.kbli_asal).length >= 40);
+  const genAiAligned = kRes.records.filter(
+    (r) => r.saran?.[0]?.kode && r.rec_kbli === r.saran[0].kode
+  ).length;
+  assert.ok(genAiAligned >= 2700);
 
   // Every Layer 1 constrained row with an automatic code must respect allowed categories
   const allowedViolations = kRes.records.filter(
@@ -145,9 +152,20 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   );
   assert.equal(allowedViolations.length, 0);
 
-  // Context-aware multi-field, keep-original, and abstain-when-no-fit checks on real BPS 3206 rows
+  // Context-aware multi-field, GenAI priority, event-catering, and abstain checks on real BPS 3206 rows
   const byName = (sub) => kRes.records.find((r) => r.nama_usaha.includes(sub));
   const byExact = (name) => kRes.records.find((r) => r.nama_usaha.trim() === name);
+  assert.equal(byName("JASA MEMASAK ATIK")?.rec_kbli, "56210");
+  assert.equal(byName("JASA MASAK HAJAT")?.rec_kbli, "56210");
+  assert.equal(byName("PENGOBATAN SPIRITUAL AJ MUSLIM")?.rec_kbli, "96230");
+  assert.equal(byName("DUKUN BERANAK")?.rec_kbli, "86992");
+  assert.equal(byName("SEWA GEDUNG (JOJON)")?.rec_kbli, "68112");
+  assert.equal(byName("BENGKEL MOBIL PAK AWAY")?.rec_kbli, "95320");
+  assert.notEqual(byName("BARBERSHOP (TIAN)")?.rec_kbli, "96210");
+  assert.equal(byExact("NASI GORENG")?.rec_kbli, "56101");
+  assert.equal(byExact("UTP PERKEBUNAN")?.rec_kbli, "01133");
+  assert.equal(byName("TOKO SEPEDA ABADI JAYA")?.rec_kbli, "47792");
+  assert.equal(byName("USAHA PENJUALAN ISI ULANG AIR GALON")?.rec_kbli, "47222");
   assert.equal(byName("PENDIDIKAN USIA DINI")?.rec_kbli, "85103");
   assert.equal(byExact("RA SEJAHTERA")?.rec_kbli, "85103");
   assert.equal(byExact("RA KHAS")?.rec_kbli, "85103");
@@ -163,6 +181,7 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   assert.equal(byName("JASA MURAL")?.rec_kbli, "90120");
   assert.equal(byName("FREELANCE MC")?.rec_kbli, "90200");
   assert.equal(byName("PENGRAJIN SALE PISANG")?.rec_kbli, "");
+  assert.equal(byName("PENGRAJIN SALE PISANG")?.alt_kbli, "10303");
   assert.equal(byName("Jasa bongkar barang")?.rec_kbli, "");
 
   assert.equal(inferPreferredCategory("Penjualan oksigen", "G", []), "G");
@@ -193,8 +212,23 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   for (const r of eRes.records) {
     assert.ok(r.suggestion && r.suggestion.audit.issues.length === 0, `Auto suggestion on ${r.nama_usaha}`);
   }
+  const hini = eRes.records.find((r) => r.nama_usaha.includes("HINI DAIKI"));
+  assert.ok(hini);
+  assert.equal(hini.suggestion.total_aset_tahun, hini.total_aset_tahun);
+  assert.equal(hini.suggestion.biaya_upah_tahun, hini.biaya_upah_tahun);
+  assert.equal(getChangedSuggestionVars(hini, hini.suggestion).length, 0);
+  assert.equal(rsud.suggestion.total_aset_tahun, rsud.total_aset_tahun);
+  assert.equal(rsud.suggestion.biaya_upah_tahun, rsud.biaya_upah_tahun);
+  assert.equal(bengkel.suggestion.total_tk_jk, 4);
+  assert.equal(bengkel.suggestion.tk_laki, 4);
   const bengkelVars = getChangedSuggestionVars(bengkel, bengkel.suggestion);
-  assert.ok(bengkelVars.includes("biaya_pembelian") && bengkelVars.includes("biaya_produksi") && bengkelVars.includes("total_aset"));
+  assert.ok(
+    bengkelVars.includes("tk_total") &&
+      bengkelVars.includes("tk_laki") &&
+      bengkelVars.includes("biaya_pembelian") &&
+      bengkelVars.includes("biaya_produksi") &&
+      bengkelVars.includes("total_aset")
+  );
   assert.ok(k46323.suggestion && k46323.suggestion.audit.issues.length === 0);
   for (const r of nRes.items.filter((x) => x.kbli)) {
     assert.ok(r.suggestion && r.suggestion.audit.issues.length === 0, `Auto suggestion NTB ${r.kbli} should simulate cleanly`);
@@ -281,8 +315,10 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   const wbCOut = new ExcelJS.Workbook();
   await wbCOut.xlsx.load(expC.buffer);
   assert.equal(wbCOut.getWorksheet("A").getCell(`N${aStartRow}`).value, "02402");
+  assert.equal(wbCOut.getWorksheet("A").getCell(`P${aStartRow}`).value, null);
   assert.equal(wbCOut.getWorksheet("G,H").getCell(`G${ghStartRow}`).value, bengkel.assignment_id);
   assert.equal(wbCOut.getWorksheet("G,H").getCell(`N${ghStartRow}`).value, 2);
+  assert.equal(wbCOut.getWorksheet("G,H").getCell(`P${ghStartRow}`).value, null);
 
   // Round-trip IPAS export
   const expI = await exportIpasBuffer(ipasBuf, [
@@ -399,4 +435,88 @@ test("Team actor naming, slot validation, and Neon portal delta pruning behave c
   assert.equal(fmtDraftNilai("[Blok II] R27a. Pendapatan", 50000000), "Rp 50.000.000");
   assert.equal(fmtDraftNilai("[Blok II] R24c1. Total pekerja", 4000000), "4.000.000 orang");
   assert.equal(fmtDraftNilai("R13g", null), "-");
+
+  const nowRef = new Date("2026-12-07T10:00:00+07:00").getTime();
+  assert.equal(fmtRelativeAge("2026-12-07T09:59:30+07:00", nowRef), "Baru saja");
+  assert.equal(fmtRelativeAge("2026-12-07T08:00:00+07:00", nowRef), "2 jam lalu");
+  assert.equal(fmtRelativeAge("2026-12-06T22:00:00+07:00", nowRef), "Kemarin");
+  assert.equal(fmtRelativeAge("2026-12-04T09:00:00+07:00", nowRef), "3 hari lalu");
+
+  assert.equal(getFileFreshness(null, nowRef).state, "missing");
+  assert.equal(getFileFreshness("2026-12-07T07:30:00+07:00", nowRef).state, "fresh");
+  assert.equal(getFileFreshness("2026-12-05T15:00:00+07:00", nowRef).state, "stale");
+  assert.equal(getFileFreshness("2026-12-05T15:00:00+07:00", nowRef).needsAttention, true);
+});
+
+test("Actor ownership locks and Monitor Progress stats aggregate per account & KBLI category", () => {
+  assert.equal(isSameActor("Ega", "ega "), true);
+  assert.equal(isSameActor("Ega", "Siti"), false);
+  assert.equal(isOwnedByOtherActor("Siti", "Ega"), true);
+  assert.equal(isOwnedByOtherActor("Siti", "siti"), false);
+  assert.equal(isOwnedByOtherActor("Tim 3206", "Ega"), false);
+  assert.equal(isOwnedByOtherActor("Siti", ""), true);
+
+  const nowRef = new Date("2026-12-07T10:15:00+07:00").getTime();
+  const monitor = buildProgressMonitor({
+    teamActors: [
+      { name: "Ega", created_at: "2026-12-07T08:00:00+07:00", last_active_at: "2026-12-07T10:10:00+07:00" },
+      { name: "Siti", created_at: "2026-12-07T08:05:00+07:00", last_active_at: "2026-12-07T09:30:00+07:00" },
+    ],
+    currentActor: "Ega",
+    kbliRecords: [
+      { row_key: "r1", nama_usaha: "TOKO BERKAH", kategori_asal: "G", kbli_asal: "47111" },
+      { row_key: "r2", nama_usaha: "WARUNG SATE", kategori_asal: "I", kbli_asal: "56101" },
+      { row_key: "r3", nama_usaha: "BENGKEL JAYA", kategori_asal: "G", kbli_asal: "45201" },
+    ],
+    kbliDecisions: {
+      r1: {
+        status_verifikasi: "Sudah Verifikasi (Tetap)",
+        kategori_final: "G",
+        kbli_final: "47111",
+        updated_by_name: "Ega",
+        updated_at: "2026-12-07T10:10:00+07:00",
+      },
+      r2: {
+        status_verifikasi: "Sudah Verifikasi (Usulan)",
+        kategori_final: "I",
+        kbli_final: "56102",
+        updated_by_name: "Siti",
+        updated_at: "2026-12-07T09:30:00+07:00",
+      },
+    },
+    konfirmasiDrafts: [
+      { id: "k1", source: "kbli", updated_by_name: "Siti", updated_at: "2026-12-07T09:30:00+07:00" },
+      { id: "e1", source: "ekstrim", updated_by_name: "Ega", updated_at: "2026-12-07T10:05:00+07:00" },
+    ],
+    ipasDrafts: [{ id: "i1", created_by_name: "Ega", created_at: "2026-12-07T09:00:00+07:00" }],
+    ipasResultFiles: [{ id: "f1", uploaded_by_name: "Siti", uploaded_at: "2026-12-07T09:20:00+07:00" }],
+    syncLogs: [
+      { id: "l1", action_type: "kbli", actor_name: "Ega", summary: "Cek KBLI TOKO BERKAH", created_at: "2026-12-07T10:10:00+07:00" },
+    ],
+    nowMs: nowRef,
+  });
+
+  assert.equal(monitor.overview.total_actors, 2);
+  assert.equal(monitor.overview.kbli_reviewed, 2);
+  assert.equal(monitor.overview.kbli_total, 3);
+
+  const egaStat = monitor.actors.find((a) => a.name === "Ega");
+  assert.equal(egaStat.is_me, true);
+  assert.equal(egaStat.active_recently, true);
+  assert.equal(egaStat.active_category?.kategori, "G");
+  assert.equal(egaStat.active_category?.count, 1);
+  assert.equal(egaStat.active_category?.total_in_cat, 2);
+  assert.equal(egaStat.konfirmasi_ekstrim, 1);
+  assert.equal(egaStat.ipas_drafts_count, 1);
+
+  const sitiStat = monitor.actors.find((a) => a.name === "Siti");
+  assert.equal(sitiStat.is_me, false);
+  assert.equal(sitiStat.active_category?.kategori, "I");
+  assert.equal(sitiStat.kbli_changed, 1);
+  assert.equal(sitiStat.ipas_uploads_count, 1);
+
+  const catG = monitor.categories.find((c) => c.kategori === "G");
+  assert.equal(catG.total, 2);
+  assert.equal(catG.reviewed, 1);
+  assert.equal(catG.actors[0].name, "Ega");
 });

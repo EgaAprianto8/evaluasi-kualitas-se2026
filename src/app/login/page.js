@@ -106,7 +106,7 @@ export default function LoginPage() {
 
         <div className="mt-5 flex items-center gap-2 rounded-xl bg-orange-50/70 px-3 py-2 text-[11px] text-slate-600">
           <ShieldCheck className="h-4 w-4 shrink-0 text-orange-600" />
-          <span>Akses tim 1 akun bersama · isi nama pemegang akun di dalam aplikasi untuk pencatatan Database Neon.</span>
+          <span>Akses tim 1 akun bersama · setelah masuk, pilih atau tambahkan nama pemegang akun Anda.</span>
         </div>
       </div>
     </div>

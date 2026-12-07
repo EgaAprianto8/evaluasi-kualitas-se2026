@@ -1,11 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Download, Info, Plus, Search, Trash2, Upload } from "lucide-react";
+import { Download, Info, Lock, Plus, Search, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
+import { isOwnedByOtherActor } from "@/lib/syncState";
 import Badge from "@/components/Badge";
 import Modal from "@/components/Modal";
+import TablePagination from "@/components/TablePagination";
 
 const IPAS_TEMPLATES = [
   {
@@ -43,9 +45,20 @@ export default function IpasPage() {
   const [varSearch, setVarSearch] = useState("");
   const [customVariabel, setCustomVariabel] = useState("");
   const [rule, setRule] = useState("Kab. Tasikmalaya (3206), ");
+  const [showTips, setShowTips] = useState(false);
+  const [existingPage, setExistingPage] = useState(1);
+  const [existingPageSize, setExistingPageSize] = useState(25);
 
   const existing = summary?.datasets?.ipasExisting || [];
   const drafts = summary?.datasets?.ipasDrafts || [];
+  const safeExistingPage = Math.min(
+    existingPage,
+    Math.max(1, Math.ceil(existing.length / Math.max(1, existingPageSize)))
+  );
+  const pagedExisting = existing.slice(
+    (safeExistingPage - 1) * existingPageSize,
+    safeExistingPage * existingPageSize
+  );
   const ipasVarsCombined = useMemo(() => {
     const list = new Set([
       ...Object.values(summary?.constants?.std_vars?.UMKM || {}),
@@ -131,43 +144,45 @@ export default function IpasPage() {
         </div>
       </div>
 
-      {/* Penjelasan Format Resmi File IPAS Provinsi */}
-      <div className="rounded-2xl border border-orange-200/80 bg-orange-50/50 p-4 text-xs text-slate-700">
-        <div className="flex items-start gap-2.5">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-orange-600" />
-          <div className="space-y-1.5">
-            <div className="font-semibold text-slate-900">
-              Panduan Format Resmi Permintaan IPAS (Sesuai Template Provinsi di Portal 07)
+      {/* Panduan Format Ringkas (Dapat dibuka saat perlu) */}
+      <div className="rounded-xl border border-orange-200/80 bg-orange-50/50 px-4 py-2.5 text-xs text-slate-700">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Info className="h-4 w-4 shrink-0 text-orange-600" />
+            <span>
+              Tulis kriteria pencarian dalam bahasa biasa yang jelas (tidak wajib SQL teknis).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowTips((v) => !v)}
+            className="font-semibold text-orange-700 hover:underline"
+          >
+            {showTips ? "Tutup contoh" : "Lihat contoh format"}
+          </button>
+        </div>
+        {showTips && (
+          <div className="mt-2.5 grid grid-cols-1 gap-2 border-t border-orange-200/60 pt-2.5 md:grid-cols-3">
+            <div className="rounded-lg border border-orange-200/70 bg-white px-3 py-2">
+              <div className="font-semibold text-slate-800">Usaha Tertentu</div>
+              <div className="mt-0.5 font-mono text-[11px] text-slate-600">
+                nama_usaha = PT Mandiri Jaya dan kab = 3206
+              </div>
             </div>
-            <p className="text-slate-600">
-              Anda <b>tidak wajib</b> menulis query SQL teknis seperti{" "}
-              <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">level_2_full_code</code>{" "}
-              (istilah tersebut hanyalah nama kolom teknis kode Kab/Kota <b>3206</b> di database Provinsi). Di template
-              resmi Provinsi, syarat pencarian (kolom <b>rule</b>) boleh ditulis dalam <b>bahasa biasa yang jelas</b> untuk
-              dibaca Tim IT Provinsi, misalnya:
-            </p>
-            <div className="grid grid-cols-1 gap-2 pt-1 md:grid-cols-3">
-              <div className="rounded-lg border border-orange-200/70 bg-white px-3 py-2">
-                <div className="font-semibold text-slate-800">Contoh Usaha Tertentu (Provinsi)</div>
-                <div className="mt-0.5 font-mono text-[11px] text-slate-600">
-                  nama_usaha = PT Mandiri Jaya dan kab = 3206
-                </div>
+            <div className="rounded-lg border border-orange-200/70 bg-white px-3 py-2">
+              <div className="font-semibold text-slate-800">Kondisi Angka</div>
+              <div className="mt-0.5 font-mono text-[11px] text-slate-600">
+                Kab. 3206, jml_tenaga_kerja &gt;= 15000000
               </div>
-              <div className="rounded-lg border border-orange-200/70 bg-white px-3 py-2">
-                <div className="font-semibold text-slate-800">Contoh Kondisi Angka</div>
-                <div className="mt-0.5 font-mono text-[11px] text-slate-600">
-                  Kab. 3206, jml_tenaga_kerja &gt;= 15000000 atau komponen keuangan berisi 9999
-                </div>
-              </div>
-              <div className="rounded-lg border border-orange-200/70 bg-white px-3 py-2">
-                <div className="font-semibold text-slate-800">Contoh KBLI NTB Minus</div>
-                <div className="mt-0.5 font-mono text-[11px] text-slate-600">
-                  Kab. Tasikmalaya (3206), KBLI 46323 — usaha yang NTB-nya minus
-                </div>
+            </div>
+            <div className="rounded-lg border border-orange-200/70 bg-white px-3 py-2">
+              <div className="font-semibold text-slate-800">KBLI NTB Minus</div>
+              <div className="mt-0.5 font-mono text-[11px] text-slate-600">
+                Kab. Tasikmalaya (3206), KBLI 46323 — usaha NTB minus
               </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-5">
@@ -206,14 +221,23 @@ export default function IpasPage() {
                     </td>
                     <td className="max-w-md px-4 py-3 align-top text-slate-700">{d.rule}</td>
                     <td className="px-4 py-3 text-right align-top">
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(d.id)}
-                        className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
-                        title="Hapus"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      {isOwnedByOtherActor(d.created_by_name || d.nama, summary?.actor_name) ? (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] text-slate-500"
+                          title={`Dibuat oleh ${d.created_by_name || d.nama} — terkunci untuk akun lain`}
+                        >
+                          <Lock className="h-3 w-3" /> Terkunci
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(d.id)}
+                          className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
+                          title="Hapus permintaan saya"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -258,7 +282,7 @@ export default function IpasPage() {
                   </td>
                 </tr>
               ) : (
-                existing.map((row, idx) => (
+                pagedExisting.map((row, idx) => (
                   <tr key={idx} className="hover:bg-slate-50/60">
                     <td className="px-4 py-3 align-top">
                       <div className="font-mono font-semibold text-slate-700">{row.satker || "-"}</div>
@@ -290,6 +314,15 @@ export default function IpasPage() {
               )}
             </tbody>
           </table>
+          <TablePagination
+            totalItems={existing.length}
+            page={safeExistingPage}
+            pageSize={existingPageSize}
+            pageSizeOptions={[10, 25, 50, 100]}
+            onPageChange={setExistingPage}
+            onPageSizeChange={setExistingPageSize}
+            itemLabel="baris"
+          />
         </div>
       </section>
 

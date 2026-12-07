@@ -17,7 +17,7 @@ export async function GET(_request, context) {
     const row = await getSourceFileBinary(slot);
     if (!row?.file_bytes) {
       return NextResponse.json(
-        { detail: `File sumber '${slot}' belum tersimpan di database Neon.` },
+        { detail: `File sumber '${slot}' belum tersimpan di database.` },
         { status: 404 }
       );
     }
@@ -32,6 +32,6 @@ export async function GET(_request, context) {
       },
     });
   } catch (err) {
-    return apiErrorResponse(err, "Gagal mengunduh template Excel dari Neon.");
+    return apiErrorResponse(err, "Gagal mengunduh template Excel dari database.");
   }
 }

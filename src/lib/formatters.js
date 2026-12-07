@@ -40,6 +40,76 @@ export function fmtWib(isoOrMs) {
   return `${datePart}, ${timePart} WIB`;
 }
 
+function wibDayKey(date) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+/** Human-friendly relative age string in Indonesian based on WIB calendar day & elapsed minutes. */
+export function fmtRelativeAge(isoOrMs, nowMs = Date.now()) {
+  if (!isoOrMs) return "Belum ada";
+  const d = isoOrMs instanceof Date ? isoOrMs : new Date(isoOrMs);
+  if (Number.isNaN(d.getTime())) return "-";
+  const diffMs = Math.max(0, nowMs - d.getTime());
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 2) return "Baru saja";
+  if (mins < 60) return `${mins} menit lalu`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24 && wibDayKey(d) === wibDayKey(new Date(nowMs))) {
+    return `${hours} jam lalu`;
+  }
+  const dayMs = 86400000;
+  const dDay = new Date(`${wibDayKey(d)}T00:00:00+07:00`).getTime();
+  const nowDay = new Date(`${wibDayKey(new Date(nowMs))}T00:00:00+07:00`).getTime();
+  const days = Math.max(1, Math.round((nowDay - dDay) / dayMs));
+  return days === 1 ? "Kemarin" : `${days} hari lalu`;
+}
+
+/** Determines whether a synced source file is fresh (updated today WIB) or needs checking against SharePoint. */
+export function getFileFreshness(isoOrMs, nowMs = Date.now()) {
+  if (!isoOrMs) {
+    return {
+      state: "missing",
+      label: "Belum Diunggah",
+      ageText: "Belum ada file di database",
+      tone: "rose",
+      needsAttention: true,
+    };
+  }
+  const d = isoOrMs instanceof Date ? isoOrMs : new Date(isoOrMs);
+  if (Number.isNaN(d.getTime())) {
+    return {
+      state: "missing",
+      label: "Belum Diunggah",
+      ageText: "-",
+      tone: "rose",
+      needsAttention: true,
+    };
+  }
+  const ageText = fmtRelativeAge(d, nowMs);
+  const sameWibDay = wibDayKey(d) === wibDayKey(new Date(nowMs));
+  if (sameWibDay) {
+    return {
+      state: "fresh",
+      label: "Diperbarui Hari Ini",
+      ageText,
+      tone: "emerald",
+      needsAttention: false,
+    };
+  }
+  return {
+    state: "stale",
+    label: `Cek Update (${ageText})`,
+    ageText,
+    tone: "amber",
+    needsAttention: true,
+  };
+}
+
 export function fmtDraftNilai(variabel, val) {
   if (val === null || val === undefined || val === "") return "-";
   const varText = String(variabel || "");
@@ -59,11 +129,11 @@ export function fmtDraftNilai(variabel, val) {
 }
 
 export const KBLI_TIER_LABEL = {
-  AUTO_KEEP: { text: "Sesuai Asal", dot: "bg-emerald-500", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
-  RULE_KEYWORD: { text: "Kata Kunci", dot: "bg-blue-500", cls: "bg-blue-50 text-blue-700 border-blue-200" },
+  AUTO_KEEP: { text: "Sudah Cocok", dot: "bg-emerald-500", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  RULE_KEYWORD: { text: "Saran Otomatis", dot: "bg-blue-500", cls: "bg-blue-50 text-blue-700 border-blue-200" },
   HIGH_SUGGEST: { text: "Saran Kuat", dot: "bg-indigo-500", cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
-  SUGGEST_13B: { text: "Sesuai R13b", dot: "bg-sky-500", cls: "bg-sky-50 text-sky-700 border-sky-200" },
-  NEEDS_REVIEW: { text: "Belum Dicek", dot: "bg-slate-400", cls: "bg-slate-100 text-slate-600 border-slate-200" },
+  SUGGEST_13B: { text: "Sesuai Kategori", dot: "bg-sky-500", cls: "bg-sky-50 text-sky-700 border-sky-200" },
+  NEEDS_REVIEW: { text: "Perlu Cek", dot: "bg-amber-500", cls: "bg-amber-50 text-amber-800 border-amber-200" },
   INVALID_ASAL: { text: "Kode Kosong", dot: "bg-rose-500", cls: "bg-rose-50 text-rose-700 border-rose-200" },
 };
 

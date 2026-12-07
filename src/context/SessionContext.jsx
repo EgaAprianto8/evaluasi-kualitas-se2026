@@ -13,7 +13,7 @@ import {
   STD_VARS,
 } from "@/lib/engines/constants";
 import { normalizeCategory, normalizeKbli, routeKbliToPjkSheet } from "@/lib/engines/common";
-import { exportVerifiedKbliBuffer, parseKbliWorkbook } from "@/lib/engines/kbliEngine";
+import { exportVerifiedKbliBuffer, KBLI_ENGINE_VERSION, parseKbliWorkbook } from "@/lib/engines/kbliEngine";
 import {
   exportKonfirmasiBuffer,
   parseKonfirmasiWorkbook,
@@ -22,26 +22,22 @@ import {
 import { exportIpasBuffer, parseIpasWorkbook } from "@/lib/engines/ipasEngine";
 import { parseDashboardWorkbook } from "@/lib/engines/dashboardEngine";
 import {
+  auditBusinessMetrics,
   parseEkstrimWorkbook,
   parseNtbWorkbook,
   simulateHealthyFix,
 } from "@/lib/engines/ntbEkstrimEngine";
 import { loadAllInputFilesIdb, saveInputFileIdb } from "@/lib/engines/storageIdb";
-import { pickNewestFilesFromFolder } from "@/lib/engines/folderSync";
-import {
-  buildCheckpointPayload,
-  smartMergeCheckpoint,
-  triggerBlobDownload,
-} from "@/lib/engines/checkpointUtils";
+import { triggerBlobDownload } from "@/lib/engines/checkpointUtils";
 import {
   buildEmptyInputsMeta,
   filterDecisionsAgainstSourceDelta,
+  isOwnedByOtherActor,
   makeSyncId,
   normalizeActorName,
 } from "@/lib/syncState";
 
 const SessionContext = createContext(null);
-const ACTOR_STORAGE_KEY = "se2026_3206_actor_name";
 
 const EMPTY_KBLI = { summary: { total: 0 }, records: [] };
 const EMPTY_NTB = { summary: { total_kbli: 0, ntb_minus_count: 0 }, items: [] };
@@ -96,12 +92,13 @@ export function SessionProvider({ children }) {
   const [kbliData, setKbliData] = useState(EMPTY_KBLI);
   const [ntbData, setNtbData] = useState(EMPTY_NTB);
   const [ekstrimData, setEkstrimData] = useState(EMPTY_EKSTRIM);
-  const [extraMicrodataRecords, setExtraMicrodataRecords] = useState([]);
+  const [ipasResultFiles, setIpasResultFiles] = useState([]);
   const [konfirmasiData, setKonfirmasiData] = useState(EMPTY_KONFIRMASI);
   const [ipasData, setIpasData] = useState(EMPTY_IPAS);
   const [dashboardTables, setDashboardTables] = useState([]);
 
-  // Team decisions & drafts
+  // Team decisions, actors & drafts
+  const [teamActors, setTeamActors] = useState([]);
   const [kbliDecisions, setKbliDecisions] = useState({});
   const [ekstrimDecisions, setEkstrimDecisions] = useState({});
   const [konfirmasiDrafts, setKonfirmasiDrafts] = useState([]);
@@ -110,27 +107,57 @@ export function SessionProvider({ children }) {
   // Modals
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewData, setPreviewData] = useState(null);
-  const [checkpointOpen, setCheckpointOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
-  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [actorModalOpen, setActorModalOpen] = useState(false);
 
-  useEffect(() => {
-    try {
-      const savedActor = window.localStorage.getItem(ACTOR_STORAGE_KEY) || "";
-      if (savedActor) setActorName(savedActor);
-    } catch {
-      // Ignore storage read error
+  const extraMicrodataRecords = useMemo(() => {
+    const byKey = new Map();
+    for (const f of ipasResultFiles) {
+      for (const rec of f.records || []) {
+        byKey.set(rec.row_key, { ...rec, from_ipas: true, source_file: rec.source_file || f.file_name });
+      }
     }
+    return Array.from(byKey.values());
+  }, [ipasResultFiles]);
+
+  const addTeamActor = useCallback(async (rawName) => {
+    const cleaned = String(rawName ?? "").replace(/\s+/g, " ").trim();
+    if (cleaned.length < 2) {
+      throw new Error("Nama pemegang akun minimal 2 huruf.");
+    }
+    const res = await apiJson("/api/sync/actors", {
+      method: "POST",
+      body: JSON.stringify({ name: cleaned, mode: "add" }),
+    });
+    setTeamActors(res.team_actors || []);
+    setActorName(res.current_actor || res.actor || cleaned);
+    setActorModalOpen(false);
+    return res.actor || cleaned;
   }, []);
 
-  const updateActorName = useCallback((nextName) => {
-    const val = String(nextName ?? "");
-    setActorName(val);
-    try {
-      window.localStorage.setItem(ACTOR_STORAGE_KEY, val);
-    } catch {
-      // Ignore storage write error
-    }
+  const selectTeamActor = useCallback(async (name) => {
+    const cleaned = String(name ?? "").replace(/\s+/g, " ").trim();
+    if (!cleaned) return "";
+    const res = await apiJson("/api/sync/actors", {
+      method: "POST",
+      body: JSON.stringify({ name: cleaned, mode: "select" }),
+    });
+    setTeamActors(res.team_actors || []);
+    setActorName(res.current_actor || res.actor || cleaned);
+    setActorModalOpen(false);
+    return res.actor || cleaned;
+  }, []);
+
+  const removeTeamActor = useCallback(async (rawName) => {
+    const cleaned = String(rawName ?? "").replace(/\s+/g, " ").trim();
+    if (!cleaned) return;
+    const res = await apiJson(`/api/sync/actors?name=${encodeURIComponent(cleaned)}`, {
+      method: "DELETE",
+    });
+    setTeamActors(res.team_actors || []);
+    const nextCurrent = res.current_actor || "";
+    setActorName(nextCurrent);
+    if (!nextCurrent) setActorModalOpen(true);
   }, []);
 
   const kbliByKey = useMemo(() => {
@@ -216,7 +243,12 @@ export function SessionProvider({ children }) {
           const cached = savedFiles[kind];
           if (cached?.bytes && (!expectedSha || cached?.sha256 === expectedSha)) {
             fileBuffersRef.current[kind] = cached;
-            if (cached.parsed) {
+            const hasFreshSchema =
+              kind !== "kbli" ||
+              (cached.parsed?.summary?.engine_version === KBLI_ENGINE_VERSION &&
+                cached.parsed?.records?.[0] &&
+                "alt_kbli" in cached.parsed.records[0]);
+            if (cached.parsed && hasFreshSchema) {
               applyParsedDataset(kind, cached.parsed);
             } else {
               const parsed = await parseSingleSlot(kind, cached.bytes, cached.name || nextMeta[kind]?.name);
@@ -267,6 +299,15 @@ export function SessionProvider({ children }) {
       }
       setInputMeta(nextMeta);
 
+      setTeamActors(data.team_actors || []);
+      const resolvedActor = String(data.current_actor || "").trim();
+      setActorName(resolvedActor);
+      if (!resolvedActor && pathname !== "/login") {
+        setActorModalOpen(true);
+      } else if (resolvedActor) {
+        setActorModalOpen(false);
+      }
+      setIpasResultFiles(data.ipas_result_files || []);
       setKbliDecisions(data.kbli_decisions || {});
       setEkstrimDecisions(data.ekstrim_decisions || {});
       setKonfirmasiDrafts(data.konfirmasi_drafts || []);
@@ -283,7 +324,7 @@ export function SessionProvider({ children }) {
         syncLogs: data.sync_logs || [],
       });
     },
-    [applyParsedDataset, parseSingleSlot]
+    [applyParsedDataset, parseSingleSlot, pathname]
   );
 
   const refreshFromNeon = useCallback(
@@ -293,11 +334,11 @@ export function SessionProvider({ children }) {
         const data = await apiJson("/api/sync/state", { method: "GET" });
         await hydrateFromNeonPayload(data, { mergeLocalIdbFiles });
         if (!silent) {
-          toast.success("Data terbaru berhasil disinkronkan dari Database Neon.");
+          toast.success("Data terbaru berhasil disinkronkan dari database.");
         }
         return data;
       } catch (err) {
-        const msg = err?.message || "Gagal terhubung ke Database Neon.";
+        const msg = err?.message || "Gagal terhubung ke database.";
         setDbStatus((prev) => ({ ...prev, syncing: false, syncError: msg }));
         if (!silent) toast.error(msg);
         return null;
@@ -320,7 +361,7 @@ export function SessionProvider({ children }) {
         }
       } catch (err) {
         if (!cancelled) {
-          const msg = err?.message || "Gagal memuat state dari Neon.";
+          const msg = err?.message || "Gagal memuat status dari database.";
           setDbStatus((prev) => ({ ...prev, connected: false, syncing: false, syncError: msg }));
           try {
             const savedFiles = await loadAllInputFilesIdb();
@@ -371,7 +412,7 @@ export function SessionProvider({ children }) {
           created_at: ts,
         },
         ...(prev.syncLogs || []),
-      ].slice(0, 30),
+      ].slice(0, 150),
     }));
   }, []);
 
@@ -392,7 +433,7 @@ export function SessionProvider({ children }) {
       const res = await fetch("/api/sync/source", { method: "POST", body: form });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.detail || `Gagal mengunggah ${name || kind} ke Neon.`);
+        throw new Error(data.detail || `Gagal mengunggah ${name || kind} ke database.`);
       }
       return data;
     },
@@ -500,7 +541,7 @@ export function SessionProvider({ children }) {
       if (!file) return;
       try {
         await loadFilesIntoSession([{ kind, file }]);
-        toast.success(`${INPUT_SLOT_LABELS[kind] || kind} disimpan ke Neon: ${file.name}`);
+        toast.success(`${INPUT_SLOT_LABELS[kind] || kind} disimpan ke database: ${file.name}`);
       } catch (err) {
         toast.error(err.message || "Gagal memuat file Excel.");
       }
@@ -521,32 +562,15 @@ export function SessionProvider({ children }) {
       }
       try {
         const n = await loadFilesIntoSession(matched);
-        toast.success(`${n} file Excel disimpan ke Database Neon untuk tim.`);
+        toast.success(`${n} file Excel disimpan ke database tim.`);
         return n;
       } catch (err) {
-        toast.error(err.message || "Gagal mengunggah beberapa file ke Neon.");
+        toast.error(err.message || "Gagal mengunggah beberapa file ke database.");
         return 0;
       }
     },
     [loadFilesIntoSession]
   );
-
-  const syncFromOneDriveFolder = useCallback(async () => {
-    try {
-      const byKind = await pickNewestFilesFromFolder();
-      const entries = Object.values(byKind);
-      if (entries.length === 0) {
-        toast.error("Tidak ditemukan file SE2026 di folder yang dipilih.");
-        return 0;
-      }
-      const n = await loadFilesIntoSession(entries.map((x) => ({ kind: x.kind, file: x.file })));
-      toast.success(`Sinkronisasi Neon selesai: ${n} file terbaru disimpan ke database tim.`);
-      return n;
-    } catch (err) {
-      if (err?.name !== "AbortError") toast.error(err.message || "Gagal memindai folder.");
-      return 0;
-    }
-  }, [loadFilesIntoSession]);
 
   const buildSyncedKonfirmasiDrafts = useCallback((rec, dec, currentDrafts, actor) => {
     const clean = currentDrafts.filter((d) => !(d.source === "kbli" && d.source_key === rec.row_key));
@@ -573,7 +597,7 @@ export function SessionProvider({ children }) {
       sub_sls: "",
       id_assignment: rec.assignment_id,
       index_1: rec.index1,
-      code_identity: rec.assignment_id,
+      code_identity: rec.code_identity || "",
       nama_usaha: rec.nama_usaha,
       ub_umkm: ubUmkm,
       variabel: varKbli,
@@ -597,6 +621,12 @@ export function SessionProvider({ children }) {
       const rec = kbliByKey.get(req.row_key);
       if (!rec) throw new Error("Baris usaha tidak ditemukan.");
       const actor = normalizeActorName(actorName);
+      const existingOwner = kbliDecisions[rec.row_key]?.updated_by_name;
+      if (isOwnedByOtherActor(existingOwner, actor)) {
+        throw new Error(
+          `Baris KBLI ini sudah dikerjakan oleh ${existingOwner} dan tidak dapat dimodifikasi oleh ${actor}.`
+        );
+      }
       const nowIso = new Date().toISOString();
 
       const dec = {
@@ -652,9 +682,11 @@ export function SessionProvider({ children }) {
 
   const deleteKbliDecisionsBatch = useCallback(
     async (rowKeys = []) => {
-      const keys = Array.from(new Set((rowKeys || []).map((k) => String(k)).filter(Boolean)));
-      if (keys.length === 0) return { deleted: 0 };
       const actor = normalizeActorName(actorName);
+      const keys = Array.from(new Set((rowKeys || []).map((k) => String(k)).filter(Boolean))).filter(
+        (k) => !isOwnedByOtherActor(kbliDecisions[k]?.updated_by_name, actor)
+      );
+      if (keys.length === 0) return { deleted: 0 };
       const prevKbli = kbliDecisions;
       const prevKonf = konfirmasiDrafts;
       const keySet = new Set(keys);
@@ -706,6 +738,7 @@ export function SessionProvider({ children }) {
       for (const rk of keys) {
         const rec = kbliByKey.get(rk);
         if (!rec) continue;
+        if (isOwnedByOtherActor(nextKbli[rk]?.updated_by_name, actor)) continue;
 
         let kbliTarget = "";
         let katTarget = "";
@@ -869,7 +902,7 @@ export function SessionProvider({ children }) {
       } catch (err) {
         setKbliDecisions(prevKbli);
         setKonfirmasiDrafts(prevKonf);
-        toast.error(err.message || "Gagal menyimpan batch KBLI ke Neon.");
+        toast.error(err.message || "Gagal menyimpan batch KBLI ke database.");
         return { applied: 0 };
       }
     },
@@ -897,6 +930,14 @@ export function SessionProvider({ children }) {
       });
 
       const prevKonf = konfirmasiDrafts;
+      for (const clean of normalized) {
+        const existing = prevKonf.find((d) => d.id === clean.id);
+        if (existing && isOwnedByOtherActor(existing.updated_by_name, actor)) {
+          throw new Error(
+            `Draft konfirmasi "${existing.nama_usaha || clean.id}" dibuat oleh ${existing.updated_by_name} dan tidak dapat dimodifikasi.`
+          );
+        }
+      }
       const nextKonf = [...prevKonf];
       for (const clean of normalized) {
         const idx = nextKonf.findIndex((d) => d.id === clean.id);
@@ -932,6 +973,11 @@ export function SessionProvider({ children }) {
     async (id) => {
       const actor = normalizeActorName(actorName);
       const prevKonf = konfirmasiDrafts;
+      const target = prevKonf.find((d) => d.id === id);
+      if (target && isOwnedByOtherActor(target.updated_by_name, actor)) {
+        toast.error(`Draft konfirmasi ini dibuat oleh ${target.updated_by_name} dan hanya bisa dihapus olehnya.`);
+        return;
+      }
       const nextKonf = prevKonf.filter((d) => d.id !== id);
       setKonfirmasiDrafts(nextKonf);
 
@@ -943,7 +989,7 @@ export function SessionProvider({ children }) {
         recordLocalLog("konfirmasi", "Hapus draft Konfirmasi Data", res.updated_at, actor);
       } catch (err) {
         setKonfirmasiDrafts(prevKonf);
-        toast.error(err.message || "Gagal menghapus draft dari Neon.");
+        toast.error(err.message || "Gagal menghapus draft dari database.");
       }
     },
     [actorName, konfirmasiDrafts, recordLocalLog]
@@ -991,6 +1037,12 @@ export function SessionProvider({ children }) {
     async (id) => {
       const actor = normalizeActorName(actorName);
       const prevIpas = ipasDrafts;
+      const target = prevIpas.find((d) => d.id === id);
+      const owner = target?.created_by_name || target?.nama;
+      if (target && isOwnedByOtherActor(owner, actor)) {
+        toast.error(`Permintaan IPAS ini dibuat oleh ${owner} dan hanya bisa dihapus olehnya.`);
+        return;
+      }
       setIpasDrafts(prevIpas.filter((d) => d.id !== id));
 
       try {
@@ -1001,7 +1053,7 @@ export function SessionProvider({ children }) {
         recordLocalLog("ipas", "Hapus permintaan IPAS", res.updated_at, actor);
       } catch (err) {
         setIpasDrafts(prevIpas);
-        toast.error(err.message || "Gagal menghapus permintaan IPAS dari Neon.");
+        toast.error(err.message || "Gagal menghapus permintaan IPAS dari database.");
       }
     },
     [actorName, ipasDrafts, recordLocalLog]
@@ -1092,7 +1144,7 @@ export function SessionProvider({ children }) {
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         throw new Error(
-          errData.detail || `File sumber ${INPUT_SLOT_LABELS[kind] || kind} belum tersimpan di Database Neon.`
+          errData.detail || `File sumber ${INPUT_SLOT_LABELS[kind] || kind} belum tersimpan di database.`
         );
       }
       const bytes = await res.arrayBuffer();
@@ -1167,120 +1219,77 @@ export function SessionProvider({ children }) {
     [ensureSourceBuffer, kbliData.records, kbliDecisions, konfirmasiDrafts, konfirmasiData, ipasDrafts]
   );
 
-  const downloadCheckpoint = useCallback(() => {
-    const payload = buildCheckpointPayload({
-      kbliDecisions,
-      ekstrimDecisions,
-      konfirmasiDrafts,
-      ipasDrafts,
-    });
-    const ts = new Date().toISOString().replace(/[:\-T]/g, "").slice(0, 14);
-    triggerBlobDownload(
-      JSON.stringify(payload, null, 2),
-      `checkpoint_se2026_3206_${ts}.json`,
-      "application/json"
-    );
-    toast.success("Checkpoint JSON diunduh.");
-  }, [kbliDecisions, ekstrimDecisions, konfirmasiDrafts, ipasDrafts]);
-
-  const uploadCheckpoint = useCallback(
-    async (file, mode = "merge") => {
+  const appendMicrodataFile = useCallback(
+    async (file) => {
+      if (!file) return 0;
       const actor = normalizeActorName(actorName);
-      const text = await file.text();
-      const payload = JSON.parse(text);
-      const merged = smartMergeCheckpoint({
-        payload,
-        mode,
-        kbliByKey,
-        konfirmasiExistingKeys: konfExistingKeysSet,
-        ipasExisting: ipasData.existing || [],
-        currentState: { kbliDecisions, ekstrimDecisions, konfirmasiDrafts, ipasDrafts },
-      });
+      try {
+        const buf = await file.arrayBuffer();
+        const parsed = await parseEkstrimWorkbook(buf);
+        const recs = (parsed.records || []).map((r) => ({ ...r, from_ipas: true, source_file: file.name }));
+        if (recs.length === 0) {
+          toast.error(`Tidak ditemukan baris usaha Satker 3206 pada ${file.name}.`);
+          return 0;
+        }
+        let sha256 = "";
+        if (typeof crypto !== "undefined" && crypto.subtle) {
+          const hashBuf = await crypto.subtle.digest("SHA-256", buf);
+          sha256 = Array.from(new Uint8Array(hashBuf))
+            .map((b) => b.toString(16).padStart(2, "0"))
+            .join("");
+        }
 
-      setKbliDecisions(merged.kbliDecisions);
-      setEkstrimDecisions(merged.ekstrimDecisions);
-      setKonfirmasiDrafts(merged.konfirmasiDrafts);
-      setIpasDrafts(merged.ipasDrafts);
-
-      const enrichedKbli = Object.fromEntries(
-        Object.entries(merged.kbliDecisions).map(([rk, dec]) => {
-          const rec = kbliByKey.get(rk);
-          return [
-            rk,
-            {
-              ...dec,
-              assignment_id: rec?.assignment_id || "",
-              index1: rec?.index1 || "",
-            },
-          ];
-        })
-      );
-
-      await apiJson("/api/sync/state", {
-        method: "POST",
-        body: JSON.stringify({
-          action: mode === "replace" ? "replace" : "merge",
-          kbli_decisions: enrichedKbli,
-          ekstrim_decisions: merged.ekstrimDecisions,
-          konfirmasi_drafts: merged.konfirmasiDrafts,
-          ipas_drafts: merged.ipasDrafts,
-          actor_name: actor,
-        }),
-      });
-      await refreshFromNeon({ silent: true });
-      return merged.stats;
-    },
-    [
-      actorName,
-      kbliByKey,
-      konfExistingKeysSet,
-      ipasData.existing,
-      kbliDecisions,
-      ekstrimDecisions,
-      konfirmasiDrafts,
-      ipasDrafts,
-      refreshFromNeon,
-    ]
-  );
-
-  const resetSession = useCallback(async () => {
-    const actor = normalizeActorName(actorName);
-    setKbliDecisions({});
-    setEkstrimDecisions({});
-    setKonfirmasiDrafts([]);
-    setIpasDrafts([]);
-    setLastSavedAt(null);
-    await apiJson("/api/sync/state", {
-      method: "POST",
-      body: JSON.stringify({ action: "reset", actor_name: actor }),
-    });
-    await refreshFromNeon({ silent: true });
-  }, [actorName, refreshFromNeon]);
-
-  const appendMicrodataFile = useCallback(async (file) => {
-    if (!file) return 0;
-    try {
-      const buf = await file.arrayBuffer();
-      const parsed = await parseEkstrimWorkbook(buf);
-      const recs = (parsed.records || []).map((r) => ({ ...r, from_ipas: true, source_file: file.name }));
-      if (recs.length === 0) {
-        toast.error(`Tidak ditemukan baris wilayah pada ${file.name}.`);
+        const saved = await apiJson("/api/sync/ipas-results", {
+          method: "POST",
+          body: JSON.stringify({
+            file_name: file.name,
+            sha256,
+            records: recs,
+            actor_name: actor,
+          }),
+        });
+        setIpasResultFiles(saved.ipas_result_files || []);
+        recordLocalLog(
+          "ipas_result",
+          `Upload Hasil IPAS: ${file.name} (${saved.row_count || recs.length} usaha)`,
+          saved.uploaded_at,
+          actor
+        );
+        toast.success(`${saved.row_count || recs.length} usaha dari ${file.name} disimpan ke database tim.`);
+        return saved.row_count || recs.length;
+      } catch (err) {
+        toast.error(err.message || "Gagal menyimpan file Hasil IPAS ke database.");
         return 0;
       }
-      setExtraMicrodataRecords((prev) => {
-        const byKey = new Map(prev.map((x) => [x.row_key, x]));
-        for (const r of recs) byKey.set(r.row_key, r);
-        return Array.from(byKey.values());
-      });
-      toast.success(`${recs.length} usaha dimuat dari ${file.name}.`);
-      return recs.length;
-    } catch (err) {
-      toast.error(err.message || "Gagal membaca file usaha tambahan.");
-      return 0;
-    }
-  }, []);
+    },
+    [actorName, recordLocalLog]
+  );
+
+  const deleteIpasResultFile = useCallback(
+    async (id) => {
+      if (!id) return;
+      const actor = normalizeActorName(actorName);
+      const target = ipasResultFiles.find((f) => f.id === id);
+      if (target && isOwnedByOtherActor(target.uploaded_by_name, actor)) {
+        toast.error(`File Hasil IPAS ini diunggah oleh ${target.uploaded_by_name} dan hanya bisa dihapus olehnya.`);
+        return;
+      }
+      try {
+        const res = await apiJson(`/api/sync/ipas-results?id=${encodeURIComponent(id)}`, {
+          method: "DELETE",
+          body: JSON.stringify({ id, actor_name: actor }),
+        });
+        setIpasResultFiles(res.ipas_result_files || []);
+        toast.success("File Hasil IPAS dihapus dari database.");
+      } catch (err) {
+        toast.error(err.message || "Gagal menghapus file Hasil IPAS.");
+      }
+    },
+    [actorName]
+  );
 
   const logout = useCallback(async () => {
+    setActorName("");
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     router.replace("/login");
     router.refresh();
@@ -1302,6 +1311,20 @@ export function SessionProvider({ children }) {
         .filter(Boolean)
     );
     const draftAids = new Set(konfirmasiDrafts.map((d) => d.id_assignment).filter(Boolean));
+    const draftOwnersBySourceKey = new Map();
+    const draftOwnersByAid = new Map();
+    for (const d of konfirmasiDrafts) {
+      const owner = d?.updated_by_name;
+      if (!owner) continue;
+      if (d.source_key) {
+        if (!draftOwnersBySourceKey.has(d.source_key)) draftOwnersBySourceKey.set(d.source_key, new Set());
+        draftOwnersBySourceKey.get(d.source_key).add(owner);
+      }
+      if (d.id_assignment) {
+        if (!draftOwnersByAid.has(d.id_assignment)) draftOwnersByAid.set(d.id_assignment, new Set());
+        draftOwnersByAid.get(d.id_assignment).add(owner);
+      }
+    }
 
     const enrichedKonfDrafts = konfirmasiDrafts.map((d) => ({
       ...d,
@@ -1319,6 +1342,7 @@ export function SessionProvider({ children }) {
       last_saved_at: lastSavedAt,
       raw_actor_name: actorName,
       actor_name: normalizeActorName(actorName),
+      team_actors: teamActors,
       db_status: dbStatus,
       inputs: inputMeta,
       kbli: {
@@ -1349,16 +1373,33 @@ export function SessionProvider({ children }) {
       },
       datasets: {
         kbliRecords: kRecs.map((r) => ({ ...r, decision: kbliDecisions[r.row_key] || null })),
+        kbliDecisions,
         ntbItems: ntbData.items || [],
-        ekstrimRecords: eRecs.map((r) => ({
-          ...r,
-          already_in_konfirmasi_excel: existingKonfAids.has(r.assignment_id),
-          in_konfirmasi_drafts: draftAids.has(r.assignment_id),
-        })),
+        ekstrimRecords: eRecs.map((r) => {
+          const owners = Array.from(
+            new Set([
+              ...(draftOwnersBySourceKey.get(r.row_key) || []),
+              ...(r.assignment_id ? draftOwnersByAid.get(r.assignment_id) || [] : []),
+            ])
+          );
+          const lockedBy = owners.find((o) => isOwnedByOtherActor(o, actorName)) || "";
+          const freshAudit = auditBusinessMetrics(r);
+          const freshSuggestion = simulateHealthyFix(r);
+          return {
+            ...r,
+            audit: freshAudit,
+            suggestion: freshSuggestion,
+            already_in_konfirmasi_excel: existingKonfAids.has(r.assignment_id),
+            in_konfirmasi_drafts: draftAids.has(r.assignment_id),
+            draft_owners: owners,
+            locked_by_name: lockedBy,
+          };
+        }),
         konfirmasiDrafts: enrichedKonfDrafts,
         konfirmasiExistingBySheet: existingKonfBySheet,
         ipasExisting: ipasData.existing || [],
         ipasDrafts,
+        ipasResultFiles,
         dashboardTables,
       },
     };
@@ -1367,6 +1408,7 @@ export function SessionProvider({ children }) {
     ntbData,
     ekstrimData,
     extraMicrodataRecords,
+    ipasResultFiles,
     konfirmasiData,
     ipasData,
     dashboardTables,
@@ -1376,6 +1418,7 @@ export function SessionProvider({ children }) {
     konfExistingKeysSet,
     lastSavedAt,
     actorName,
+    teamActors,
     dbStatus,
     inputMeta,
   ]);
@@ -1386,23 +1429,24 @@ export function SessionProvider({ children }) {
         summary,
         loading,
         actorName,
-        updateActorName,
+        teamActors,
+        actorModalOpen,
+        setActorModalOpen,
+        selectTeamActor,
+        addTeamActor,
+        removeTeamActor,
         refreshFromNeon,
         previewOpen,
         setPreviewOpen,
         previewData,
         openExportPreview,
         triggerExport,
-        checkpointOpen,
-        setCheckpointOpen,
         guideOpen,
         setGuideOpen,
-        uploadModalOpen,
-        setUploadModalOpen,
         loadSingleSlotFile,
         loadMultipleFilesAuto,
         appendMicrodataFile,
-        syncFromOneDriveFolder,
+        deleteIpasResultFile,
         saveKbliDecision,
         deleteKbliDecision,
         deleteKbliDecisionsBatch,
@@ -1410,14 +1454,12 @@ export function SessionProvider({ children }) {
         bulkDeleteKbliDecisions,
         batchApproveKbli,
         runEkstrimSimulation: simulateHealthyFix,
+        auditEkstrimMetrics: auditBusinessMetrics,
         upsertKonfirmasiDraft,
         upsertKonfirmasiDraftsBatch,
         deleteKonfirmasiDraft,
         addIpasDraft,
         deleteIpasDraft,
-        downloadCheckpoint,
-        uploadCheckpoint,
-        resetSession,
         logout,
       }}
     >

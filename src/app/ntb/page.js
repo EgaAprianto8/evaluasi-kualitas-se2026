@@ -1,58 +1,166 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
   Check,
   CheckCircle2,
   Edit3,
   Eye,
-  Info,
+  Lock,
   Plus,
+  RotateCcw,
   Search,
+  Sparkles,
+  Trash2,
   Upload,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
+import { isOwnedByOtherActor } from "@/lib/syncState";
 import { NTB_RATIO_RANGES } from "@/lib/engines/constants";
-import { fmtCompactRp, fmtPct, fmtRp, NTB_FLAG_LABEL } from "@/lib/formatters";
+import { fmtCompactRp, fmtPct, fmtRp, fmtWib, NTB_FLAG_LABEL } from "@/lib/formatters";
 import { getChangedSuggestionVars } from "@/lib/engines/ntbEkstrimEngine";
 import Badge from "@/components/Badge";
+import FormattedNumberInput from "@/components/FormattedNumberInput";
 import Modal from "@/components/Modal";
+import TablePagination from "@/components/TablePagination";
 
-function RatioPill({ label, valuePct, minPct, maxPct, ok, specialNote = "" }) {
+const EKSTRIM_EDIT_ROWS = [
+  { group: "Tenaga Kerja", key: "tk_laki", stdKey: "tk_laki", label: "Pekerja Laki-laki", unit: "orang" },
+  { group: "Tenaga Kerja", key: "tk_pr", stdKey: "tk_pr", label: "Pekerja Perempuan", unit: "orang" },
+  { group: "Tenaga Kerja", key: "total_tk_jk", stdKey: "tk_total", label: "Total Pekerja (L + P)", unit: "orang" },
+  { group: "Pendapatan", key: "pendapatan_utama_tahun", stdKey: "pendapatan_utama", label: "Pendapatan Utama / Penjualan", unit: "Rp" },
+  { group: "Pendapatan", key: "pendapatan_lain_tahun", stdKey: "pendapatan_lain", label: "Pendapatan Lainnya", unit: "Rp" },
+  { group: "Rincian Pengeluaran", key: "biaya_pembelian_tahun", stdKey: "biaya_pembelian", label: "Biaya Pembelian Barang Dagangan", unit: "Rp" },
+  { group: "Rincian Pengeluaran", key: "biaya_produksi_tahun", stdKey: "biaya_produksi", label: "Biaya Produksi", unit: "Rp" },
+  { group: "Rincian Pengeluaran", key: "biaya_operasional_tahun", stdKey: "operasional", label: "Biaya Operasional", unit: "Rp" },
+  { group: "Rincian Pengeluaran", key: "biaya_non_operasional_tahun", stdKey: "non_operasional", label: "Biaya Non-Operasional", unit: "Rp" },
+  { group: "Rincian Pengeluaran", key: "biaya_upah_tahun", stdKey: "upah", label: "Upah & Gaji Pekerja", unit: "Rp" },
+  { group: "Aset", key: "total_aset_tahun", stdKey: "total_aset", label: "Total Nilai Aset", unit: "Rp" },
+];
+
+function computeNtbDisplayMetrics(it) {
+  if (!it) return null;
+  const outVal =
+    it.kategori === "G"
+      ? Math.max(0, (it.pendapatan_utama || 0) - (it.biaya_pembelian || 0))
+      : Math.max(0, it.pendapatan_utama || 0);
+  const origNtbRatio = outVal > 0 ? it.ntb / outVal : it.ntb < 0 ? -1 : 0;
+  const refRange = NTB_RATIO_RANGES[it.kategori] || null;
+  const ratioInRef = Boolean(
+    refRange &&
+      outVal > 0 &&
+      origNtbRatio >= refRange.min - 0.05 &&
+      origNtbRatio <= refRange.max + 0.05
+  );
+  const hasSqlAggregateGap = it.ntb < 0 && Number(it.suggestion?.audit?.ntb_fasih ?? -1) >= 0;
+  return { outVal, origNtbRatio, refRange, ratioInRef, hasSqlAggregateGap };
+}
+
+function buildFormFromRecord(rec = {}, sourceObj = null) {
+  const src = sourceObj || rec;
+  return {
+    kategori: rec.kategori || src.kategori || "G",
+    kbli_akhir: rec.kbli_akhir || src.kbli_akhir || "",
+    skala_usaha: rec.skala_usaha || src.skala_usaha || "",
+    ub_umkm: rec.ub_umkm || src.ub_umkm || "",
+    badan_usaha_value: rec.badan_usaha_value || src.badan_usaha_value || "",
+    nama_usaha: rec.nama_usaha || src.nama_usaha || "",
+    tk_laki: Math.max(0, Math.trunc(Number(src.tk_laki ?? rec.tk_laki ?? 0))),
+    tk_pr: Math.max(0, Math.trunc(Number(src.tk_pr ?? rec.tk_pr ?? 0))),
+    total_tk_jk: Math.max(0, Math.trunc(Number(src.total_tk_jk ?? rec.total_tk_jk ?? 0))),
+    pendapatan_utama_tahun: Math.round(Number(src.pendapatan_utama_tahun ?? rec.pendapatan_utama_tahun ?? 0)),
+    pendapatan_lain_tahun: Math.round(Number(src.pendapatan_lain_tahun ?? rec.pendapatan_lain_tahun ?? 0)),
+    biaya_upah_tahun: Math.round(Number(src.biaya_upah_tahun ?? rec.biaya_upah_tahun ?? 0)),
+    biaya_produksi_tahun: Math.round(Number(src.biaya_produksi_tahun ?? rec.biaya_produksi_tahun ?? 0)),
+    biaya_pembelian_tahun: Math.round(Number(src.biaya_pembelian_tahun ?? rec.biaya_pembelian_tahun ?? 0)),
+    biaya_operasional_tahun: Math.round(Number(src.biaya_operasional_tahun ?? rec.biaya_operasional_tahun ?? 0)),
+    biaya_non_operasional_tahun: Math.round(Number(src.biaya_non_operasional_tahun ?? rec.biaya_non_operasional_tahun ?? 0)),
+    total_aset_tahun: Math.round(Number(src.total_aset_tahun ?? rec.total_aset_tahun ?? 0)),
+  };
+}
+
+function RatioPill({ label, valuePct, minPct, maxPct, tone = "emerald", statusText = "Sesuai" }) {
+  const pillClass =
+    tone === "emerald"
+      ? "bg-emerald-50 text-emerald-700"
+      : tone === "amber"
+        ? "bg-amber-50 text-amber-800"
+        : "bg-rose-50 text-rose-700";
   return (
     <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] text-slate-500">{label}</span>
-        <span
-          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-            ok ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"
-          }`}
-        >
-          {specialNote || (ok ? "Sesuai" : "Di luar acuan")}
-        </span>
+        <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${pillClass}`}>{statusText}</span>
       </div>
       <div className="mt-0.5 font-mono text-sm font-bold text-slate-900">{valuePct}</div>
       <div className="text-[11px] text-slate-400">
-        {specialNote
-          ? `Acuan umum: ${minPct} – ${maxPct}`
-          : `Acuan: ${minPct === maxPct ? minPct : `${minPct} – ${maxPct}`}`}
+        Acuan: {minPct === maxPct ? minPct : `${minPct} – ${maxPct}`}
       </div>
     </div>
   );
 }
 
-function RatioSummaryGrid({ audit, upahVal = 0 }) {
+function evaluateRatioStatuses(audit, upahVal = 0) {
   if (!audit) return null;
+  const hasOut = Number(audit.output_fasih || 0) > 0;
+  const ntbInRange =
+    hasOut && audit.ratio_ntb >= (audit.ref_min || 0) - 0.05 && audit.ratio_ntb <= (audit.ref_max || 0) + 0.05;
+  const cogsInRange = audit.ratio_cogs >= 0.55 && audit.ratio_cogs <= 0.9;
+  const asetInRange = hasOut && audit.ratio_aset >= 0.2 && audit.ratio_aset <= 0.4;
+  const upahInRange = audit.ratio_upah >= 0.4 && audit.ratio_upah <= 0.6;
+  const mbgInRange = audit.ratio_mbg >= 1.15 && audit.ratio_mbg <= 1.2;
+
+  const exemptionTag = audit.is_special
+    ? "Sektor Khusus (Dipertahankan)"
+    : audit.is_large_corporate
+      ? "UB/Besar (Dipertahankan)"
+      : "Perputaran Tinggi (Dipertahankan)";
+
+  const ntbBadge = ntbInRange
+    ? { label: "Sesuai", cardShort: "Sesuai", tone: "emerald", strictOk: true }
+    : audit.is_special
+      ? { label: "Di luar acuan · Sektor Khusus (Dipertahankan)", cardShort: "Sektor Khusus (Dipertahankan)", tone: "amber", strictOk: false }
+      : { label: "Di luar acuan", cardShort: "Di luar acuan", tone: "rose", strictOk: false };
+
+  const asetBadge = asetInRange
+    ? { label: "Sesuai", cardShort: "Sesuai", tone: "emerald", strictOk: true }
+    : audit.skip_asset_ratio
+      ? { label: `Di luar acuan · ${exemptionTag}`, cardShort: "Dipertahankan", tone: "amber", strictOk: false }
+      : { label: "Di luar 20%–40%", cardShort: "Di luar 20%–40%", tone: "rose", strictOk: false };
+
+  const upahBadge = upahInRange
+    ? { label: "Sesuai", cardShort: "Sesuai", tone: "emerald", strictOk: true }
+    : audit.skip_mikro_ratio
+      ? { label: `Di luar acuan · ${exemptionTag}`, cardShort: "Dipertahankan", tone: "amber", strictOk: false }
+      : { label: "Di luar 40%–60%", cardShort: "Di luar 40%–60%", tone: "rose", strictOk: false };
+
+  const cogsBadge = cogsInRange
+    ? { label: "Sesuai", cardShort: "Sesuai", tone: "emerald", strictOk: true }
+    : { label: "Di luar 55%–90%", cardShort: "Di luar 55%–90%", tone: "rose", strictOk: false };
+
+  const mbgBadge = mbgInRange
+    ? { label: "Sesuai", cardShort: "Sesuai", tone: "emerald", strictOk: true }
+    : { label: "Di luar 115%–120%", cardShort: "Di luar 115%–120%", tone: "rose", strictOk: false };
+
+  const allStrictOk = audit.is_mbg
+    ? mbgBadge.strictOk
+    : ntbBadge.strictOk &&
+      asetBadge.strictOk &&
+      (audit.ratio_cogs > 0 ? cogsBadge.strictOk : true) &&
+      (Number(upahVal || 0) > 0 ? upahBadge.strictOk : true);
+
+  return { ntbBadge, asetBadge, upahBadge, cogsBadge, mbgBadge, allStrictOk };
+}
+
+function RatioSummaryGrid({ audit, upahVal = 0 }) {
+  const st = evaluateRatioStatuses(audit, upahVal);
+  if (!audit || !st) return null;
   const isMbg = Boolean(audit.is_mbg);
   const isSpecial = Boolean(audit.is_special);
-  const ntbOk =
-    audit.ratio_ntb >= (audit.ref_min || 0) - 0.05 && audit.ratio_ntb <= (audit.ref_max || 0) + 0.05;
-  const asetOk = audit.ratio_aset >= 0.2 && audit.ratio_aset <= 0.4;
-  const upahOk = audit.ratio_upah >= 0.4 && audit.ratio_upah <= 0.6;
-  const mbgOk = audit.ratio_mbg >= 1.15 && audit.ratio_mbg <= 1.2;
+  const isLargeCorporate = Boolean(audit.is_large_corporate);
 
   if (isMbg) {
     return (
@@ -66,7 +174,8 @@ function RatioSummaryGrid({ audit, upahVal = 0 }) {
             valuePct={fmtPct(audit.ratio_mbg)}
             minPct="115,0%"
             maxPct="120,0%"
-            ok={mbgOk}
+            tone={st.mbgBadge.tone}
+            statusText={st.mbgBadge.label}
           />
         </div>
         <p className="text-[11px] text-slate-600">
@@ -91,8 +200,8 @@ function RatioSummaryGrid({ audit, upahVal = 0 }) {
           valuePct={fmtPct(audit.ratio_ntb)}
           minPct={fmtPct(Math.max(0, (audit.ref_min || 0) - 0.05))}
           maxPct={fmtPct((audit.ref_max || 0) + 0.05)}
-          ok={isSpecial || ntbOk}
-          specialNote={isSpecial && !ntbOk ? "Sesuai (Pengecualian Sektor)" : ""}
+          tone={st.ntbBadge.tone}
+          statusText={st.ntbBadge.label}
         />
         {audit.ratio_cogs > 0 && (
           <RatioPill
@@ -100,7 +209,8 @@ function RatioSummaryGrid({ audit, upahVal = 0 }) {
             valuePct={fmtPct(audit.ratio_cogs)}
             minPct="55,0%"
             maxPct="90,0%"
-            ok={audit.ratio_cogs >= 0.55 && audit.ratio_cogs <= 0.9}
+            tone={st.cogsBadge.tone}
+            statusText={st.cogsBadge.label}
           />
         )}
         <RatioPill
@@ -108,8 +218,8 @@ function RatioSummaryGrid({ audit, upahVal = 0 }) {
           valuePct={fmtPct(audit.ratio_aset)}
           minPct="20,0%"
           maxPct="40,0%"
-          ok={isSpecial || asetOk}
-          specialNote={isSpecial && !asetOk ? "Sesuai (Pengecualian Sektor)" : ""}
+          tone={st.asetBadge.tone}
+          statusText={st.asetBadge.label}
         />
         {upahVal > 0 && (
           <RatioPill
@@ -117,15 +227,21 @@ function RatioSummaryGrid({ audit, upahVal = 0 }) {
             valuePct={fmtPct(audit.ratio_upah)}
             minPct="40,0%"
             maxPct="60,0%"
-            ok={isSpecial || upahOk}
-            specialNote={isSpecial && !upahOk ? "Sesuai (Pengecualian Sektor)" : ""}
+            tone={st.upahBadge.tone}
+            statusText={st.upahBadge.label}
           />
         )}
       </div>
-      {isSpecial && (
+      {(isSpecial || isLargeCorporate) && (
         <p className="text-[11px] text-slate-600">
-          Catatan Sektor Khusus (<span className="font-mono font-semibold">N, S, L, T, J, H</span> / sub{" "}
-          <span className="font-mono font-semibold">C16</span>): nilai aset &amp; upah asli tetap dipertahankan selama usaha tidak mengalami NTB negatif/rugi.
+          {isLargeCorporate
+            ? "Usaha Skala Besar / Badan Usaha (UB / Instansi): rasio di luar acuan mikro (20%–40% / 40%–60%) ditandai apa adanya dan tetap dipertahankan agar pembukuan tidak berubah ekstrim."
+            : (
+              <>
+                Catatan Sektor Khusus (<span className="font-mono font-semibold">N, S, L, T, J, H</span> / sub{" "}
+                <span className="font-mono font-semibold">C16</span>): nilai aset &amp; upah asli tetap dipertahankan selama usaha tidak mengalami NTB negatif/rugi.
+              </>
+            )}
         </p>
       )}
     </div>
@@ -137,28 +253,35 @@ export default function NtbEkstrimPage() {
     summary,
     addIpasDraft,
     runEkstrimSimulation,
+    auditEkstrimMetrics,
     upsertKonfirmasiDraftsBatch,
     appendMicrodataFile,
+    deleteIpasResultFile,
     loadSingleSlotFile,
   } = useSession();
   const [subTab, setSubTab] = useState("ntb");
 
-  // Filter Tab 1: Rekap KBLI NTB
+  // Filter & pagination Tab 1: Rekap KBLI NTB
   const [ntbQ, setNtbQ] = useState("");
   const [ntbKatFilter, setNtbKatFilter] = useState("");
+  const [ntbKbliFilter, setNtbKbliFilter] = useState("");
   const [ntbFlagFilter, setNtbFlagFilter] = useState("");
   const [onlyMinus, setOnlyMinus] = useState(true);
+  const [ntbPage, setNtbPage] = useState(1);
+  const [ntbPageSize, setNtbPageSize] = useState(50);
   const [rekapDetail, setRekapDetail] = useState(null);
 
-  // Filter Tab 2: Per Usaha (Ekstrim & Balasan IPAS)
+  // Filter & pagination Tab 2: Per Usaha (Ekstrim & Balasan IPAS)
   const [eksQ, setEksQ] = useState("");
   const [eksKatFilter, setEksKatFilter] = useState("");
+  const [eksKbliFilter, setEksKbliFilter] = useState("");
   const [eksSourceFilter, setEksSourceFilter] = useState("");
+  const [eksPage, setEksPage] = useState(1);
+  const [eksPageSize, setEksPageSize] = useState(25);
 
   // Modal edit saran per usaha (Tab 2)
   const [activeRec, setActiveRec] = useState(null);
   const [form, setForm] = useState(null);
-  const [sendVars, setSendVars] = useState(["pendapatan_utama", "biaya_pembelian", "total_aset"]);
   const [remarkCode, setRemarkCode] = useState("#DC_04");
   const [alasan, setAlasan] = useState("Penyesuaian kewajaran data usaha");
 
@@ -171,6 +294,7 @@ export default function NtbEkstrimPage() {
 
   const allNtbItems = summary?.datasets?.ntbItems || [];
   const allEksItems = summary?.datasets?.ekstrimRecords || [];
+  const ipasResultFiles = summary?.datasets?.ipasResultFiles || [];
   const ipasDrafts = summary?.datasets?.ipasDrafts || [];
   const ipasExisting = summary?.datasets?.ipasExisting || [];
 
@@ -191,11 +315,22 @@ export default function NtbEkstrimPage() {
     return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [allNtbItems]);
 
+  const ntbKbliOptions = useMemo(() => {
+    const list = [];
+    for (const it of allNtbItems) {
+      if (onlyMinus && it.ntb >= 0) continue;
+      if (ntbKatFilter && it.kategori !== ntbKatFilter) continue;
+      if (it.kbli) list.push({ kode: it.kbli, judul: it.judul || "", n: it.n_usaha || 0 });
+    }
+    return list.sort((a, b) => a.kode.localeCompare(b.kode));
+  }, [allNtbItems, onlyMinus, ntbKatFilter]);
+
   const ntbItems = useMemo(() => {
     const ql = ntbQ.trim().toLowerCase();
     return allNtbItems.filter((it) => {
       if (onlyMinus && it.ntb >= 0) return false;
       if (ntbKatFilter && it.kategori !== ntbKatFilter) return false;
+      if (ntbKbliFilter && it.kbli !== ntbKbliFilter) return false;
       if (ntbFlagFilter === "IPAS_QUEUED" && !queuedIpasRules.has(String(it.ipas_rule || "").trim())) return false;
       if (ntbFlagFilter === "IPAS_NOT_QUEUED" && queuedIpasRules.has(String(it.ipas_rule || "").trim())) return false;
       if (
@@ -209,12 +344,28 @@ export default function NtbEkstrimPage() {
       if (ql && !`${it.kbli} ${it.kategori} ${it.judul}`.toLowerCase().includes(ql)) return false;
       return true;
     });
-  }, [allNtbItems, ntbQ, ntbKatFilter, ntbFlagFilter, onlyMinus, queuedIpasRules]);
+  }, [allNtbItems, ntbQ, ntbKatFilter, ntbKbliFilter, ntbFlagFilter, onlyMinus, queuedIpasRules]);
+
+  const ntbTotalPages = Math.max(1, Math.ceil(ntbItems.length / Math.max(1, ntbPageSize)));
+  const safeNtbPage = Math.min(ntbPage, ntbTotalPages);
+  const pagedNtbItems = ntbItems.slice((safeNtbPage - 1) * ntbPageSize, safeNtbPage * ntbPageSize);
+
+  const eksKbliOptions = useMemo(() => {
+    const counts = new Map();
+    for (const r of allEksItems) {
+      if (eksKatFilter && r.kategori !== eksKatFilter) continue;
+      if (r.kbli_akhir) counts.set(r.kbli_akhir, (counts.get(r.kbli_akhir) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([kode, count]) => ({ kode, count }));
+  }, [allEksItems, eksKatFilter]);
 
   const eksItems = useMemo(() => {
     const ql = eksQ.trim().toLowerCase();
     return allEksItems.filter((r) => {
       if (eksKatFilter && r.kategori !== eksKatFilter) return false;
+      if (eksKbliFilter && r.kbli_akhir !== eksKbliFilter) return false;
       if (eksSourceFilter === "ipas" && !r.from_ipas) return false;
       if (eksSourceFilter === "ekstrim" && r.from_ipas) return false;
       if (ql && !`${r.nama_usaha} ${r.assignment_id} ${r.kbli_akhir} ${r.kategori}`.toLowerCase().includes(ql)) {
@@ -222,12 +373,41 @@ export default function NtbEkstrimPage() {
       }
       return true;
     });
-  }, [allEksItems, eksQ, eksKatFilter, eksSourceFilter]);
+  }, [allEksItems, eksQ, eksKatFilter, eksKbliFilter, eksSourceFilter]);
 
-  const simResult = useMemo(
-    () => (form ? runEkstrimSimulation(form) : null),
-    [form, runEkstrimSimulation]
-  );
+  const eksTotalPages = Math.max(1, Math.ceil(eksItems.length / Math.max(1, eksPageSize)));
+  const safeEksPage = Math.min(eksPage, eksTotalPages);
+  const pagedEksItems = eksItems.slice((safeEksPage - 1) * eksPageSize, safeEksPage * eksPageSize);
+
+  const liveResult = useMemo(() => {
+    if (!form) return null;
+    const totPend =
+      Number(form.pendapatan_utama_tahun || 0) + Number(form.pendapatan_lain_tahun || 0);
+    const totPeng =
+      Number(form.biaya_upah_tahun || 0) +
+      Number(form.biaya_produksi_tahun || 0) +
+      Number(form.biaya_pembelian_tahun || 0) +
+      Number(form.biaya_operasional_tahun || 0) +
+      Number(form.biaya_non_operasional_tahun || 0);
+    const enriched = {
+      ...form,
+      total_pendapatan_tahun: totPend,
+      total_pengeluaran_tahun: totPeng,
+    };
+    return {
+      ...enriched,
+      audit: auditEkstrimMetrics ? auditEkstrimMetrics(enriched) : null,
+    };
+  }, [form, auditEkstrimMetrics]);
+
+  const autoModifiedRows = useMemo(() => {
+    if (!activeRec || !form) return [];
+    return EKSTRIM_EDIT_ROWS.filter(
+      (row) => Math.round(Number(activeRec[row.key] || 0)) !== Math.round(Number(form[row.key] || 0))
+    );
+  }, [activeRec, form]);
+
+  const autoSendVars = useMemo(() => autoModifiedRows.map((r) => r.stdKey), [autoModifiedRows]);
 
   const handleRequestIpas = async (it) => {
     try {
@@ -248,45 +428,65 @@ export default function NtbEkstrimPage() {
 
   const openDetailFromBusiness = (rec) => {
     const autoSug = rec.suggestion || runEkstrimSimulation(rec);
-    const defaultVars = getChangedSuggestionVars(rec, autoSug);
     setActiveRec(rec);
-    setSendVars(defaultVars);
     setRemarkCode("#DC_04");
     setAlasan(autoSug?.notes?.[0] || "Penyesuaian kewajaran data usaha");
-    setForm({
-      kategori: rec.kategori || "G",
-      kbli_akhir: rec.kbli_akhir || "",
-      total_tk_jk: Number(rec.total_tk_jk || 1),
-      pendapatan_utama_tahun: Number(rec.pendapatan_utama_tahun || 0),
-      pendapatan_lain_tahun: Number(rec.pendapatan_lain_tahun || 0),
-      biaya_upah_tahun: Number(rec.biaya_upah_tahun || 0),
-      biaya_produksi_tahun: Number(rec.biaya_produksi_tahun || 0),
-      biaya_pembelian_tahun: Number(rec.biaya_pembelian_tahun || 0),
-      biaya_operasional_tahun: Number(rec.biaya_operasional_tahun || 0),
-      biaya_non_operasional_tahun: Number(rec.biaya_non_operasional_tahun || 0),
-      total_aset_tahun: Number(rec.total_aset_tahun || 0),
-    });
+    setForm(buildFormFromRecord(rec, autoSug));
+  };
+
+  const applyFormSnapshot = (nextForm) => {
+    setForm(nextForm);
+  };
+
+  const updateFormField = (fieldKey, nextVal) => {
+    if (!form) return;
+    const cleanVal = Math.max(0, Math.round(Number(nextVal || 0)));
+    const nextForm = { ...form, [fieldKey]: cleanVal };
+
+    if (fieldKey === "tk_laki" || fieldKey === "tk_pr") {
+      nextForm.total_tk_jk = Number(nextForm.tk_laki || 0) + Number(nextForm.tk_pr || 0);
+    } else if (fieldKey === "total_tk_jk") {
+      const prevPr = Number(nextForm.tk_pr || 0);
+      if (cleanVal >= prevPr) {
+        nextForm.tk_laki = cleanVal - prevPr;
+      } else {
+        nextForm.tk_laki = cleanVal;
+        nextForm.tk_pr = 0;
+      }
+    }
+
+    setForm(nextForm);
   };
 
   const saveSuggestionToDraft = async (targetRec, sim, varKeys, remark, reasonText) => {
     const ubUmkm = targetRec.ub_umkm || "UMKM";
     const varMap = summary?.constants?.std_vars?.[ubUmkm] || {};
     const valueLookup = {
+      tk_laki: Math.trunc(Number(sim.tk_laki ?? targetRec.tk_laki ?? 0)),
+      tk_pr: Math.trunc(Number(sim.tk_pr ?? targetRec.tk_pr ?? 0)),
+      tk_total: Math.trunc(Number(sim.total_tk_jk ?? targetRec.total_tk_jk ?? 0)),
       pendapatan_utama: sim.pendapatan_utama_tahun,
+      pendapatan_lain: sim.pendapatan_lain_tahun ?? targetRec.pendapatan_lain_tahun ?? 0,
       total_pendapatan: sim.total_pendapatan_tahun,
       biaya_produksi: sim.biaya_produksi_tahun,
       biaya_pembelian: sim.biaya_pembelian_tahun,
-      biaya_operasional: sim.biaya_operasional_tahun,
+      operasional: sim.biaya_operasional_tahun,
+      non_operasional: sim.biaya_non_operasional_tahun ?? targetRec.biaya_non_operasional_tahun ?? 0,
       upah: sim.biaya_upah_tahun,
       total_pengeluaran: sim.total_pengeluaran_tahun,
       total_aset: sim.total_aset_tahun,
     };
     const origValueLookup = {
+      tk_laki: Math.trunc(Number(targetRec.tk_laki || 0)),
+      tk_pr: Math.trunc(Number(targetRec.tk_pr || 0)),
+      tk_total: Math.trunc(Number(targetRec.total_tk_jk || 0)),
       pendapatan_utama: Number(targetRec.pendapatan_utama_tahun || 0),
+      pendapatan_lain: Number(targetRec.pendapatan_lain_tahun || 0),
       total_pendapatan: Number(targetRec.total_pendapatan_tahun || 0),
       biaya_produksi: Number(targetRec.biaya_produksi_tahun || 0),
       biaya_pembelian: Number(targetRec.biaya_pembelian_tahun || 0),
-      biaya_operasional: Number(targetRec.biaya_operasional_tahun || 0),
+      operasional: Number(targetRec.biaya_operasional_tahun || 0),
+      non_operasional: Number(targetRec.biaya_non_operasional_tahun || 0),
       upah: Number(targetRec.biaya_upah_tahun || 0),
       total_pengeluaran: Number(targetRec.total_pengeluaran_tahun || 0),
       total_aset: Number(targetRec.total_aset_tahun || 0),
@@ -301,6 +501,10 @@ export default function NtbEkstrimPage() {
           id: `eks_${targetRec.row_key}_${vk}`,
           source: targetRec.from_ipas ? "ipas" : "ekstrim",
           source_key: targetRec.row_key,
+          kecamatan: targetRec.kecamatan || "",
+          desa: targetRec.desa || "",
+          sls: targetRec.sls || "",
+          sub_sls: targetRec.sub_sls || "",
           id_assignment: targetRec.assignment_id || "",
           index_1: targetRec.index1 || "",
           code_identity: targetRec.code_identity || "",
@@ -327,23 +531,23 @@ export default function NtbEkstrimPage() {
   };
 
   const handleSaveModal = async () => {
-    if (!activeRec || !simResult) return;
-    const ok = await saveSuggestionToDraft(activeRec, simResult, sendVars, remarkCode, alasan);
+    if (!activeRec || !liveResult || autoSendVars.length === 0) return;
+    const ok = await saveSuggestionToDraft(activeRec, liveResult, autoSendVars, remarkCode, alasan);
     if (ok) setActiveRec(null);
   };
 
   const handleDirectAccept = async (rec) => {
     const sug = rec.suggestion || runEkstrimSimulation(rec);
     const changed = getChangedSuggestionVars(rec, sug);
+    if (changed.length === 0) {
+      toast.info("Angka usaha ini sudah berada dalam batas kewajaran (0 rincian perlu diubah).");
+      return;
+    }
     const reasonText = sug?.notes?.[0] || "Penyesuaian kewajaran data usaha";
     await saveSuggestionToDraft(rec, sug, changed, "#DC_04", reasonText);
   };
 
-  const toggleVar = (vk) => {
-    setSendVars((prev) => (prev.includes(vk) ? prev.filter((x) => x !== vk) : [...prev, vk]));
-  };
-
-  const audit = simResult?.audit;
+  const audit = liveResult?.audit;
 
   return (
     <div className="space-y-5">
@@ -377,66 +581,83 @@ export default function NtbEkstrimPage() {
         </div>
       </div>
 
-      {/* Penjelasan Jelas Tujuan & Output Halaman */}
-      <div className="grid grid-cols-1 gap-3 rounded-2xl border border-orange-200/80 bg-orange-50/50 p-4 text-xs md:grid-cols-2">
-        <div className="flex gap-2.5">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-orange-600" />
-          <div>
-            <div className="font-semibold text-slate-900">
-              Tujuan Tab 1 (Rekap KBLI NTB Minus): Cari Sumber Masalah Gabungan
-            </div>
-            <p className="mt-0.5 text-slate-600">
-              Angka pada tab ini adalah <b>total gabungan</b> dari sekian banyak usaha dalam 1 kode KBLI (kolom{" "}
-              <em>Banyaknya Usaha</em> menunjukkan jumlah usahanya). Karena belum ada nama &amp; ID masing-masing usaha,{" "}
-              <b>output Tab 1 adalah klik &quot;Minta Daftar (IPAS)&quot;</b> agar Tim IT Provinsi menarik daftar individu usaha di balik KBLI tersebut.
-            </p>
-          </div>
-        </div>
-        <div className="flex gap-2.5">
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-          <div>
-            <div className="font-semibold text-slate-900">
-              Tujuan Tab 2 (Per Usaha: Ekstrim &amp; IPAS): Beri Saran &amp; Kirim ke Konfirmasi
-            </div>
-            <p className="mt-0.5 text-slate-600">
-              Setelah menerima file Excel balasan dari folder <b>Cek IPAS</b> (atau dari{" "}
-              <span className="font-mono">Data_Ekstrim.xlsx</span>), unggah di Tab 2. Baru di sini sistem memberi{" "}
-              <b>Saran Angka Wajar per masing-masing usaha</b> untuk dikirim ke Draft Konfirmasi Data.
-            </p>
-          </div>
-        </div>
+      {/* Panduan 1 baris ringkas sesuai tab aktif */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-200/80 bg-orange-50/50 px-4 py-2.5 text-xs text-slate-700">
+        {subTab === "ntb" ? (
+          <span>
+            <b>Rekap KBLI:</b> Angka merupakan penjumlahan banyak usaha. Klik <b>Minta Daftar (IPAS)</b> untuk meminta rincian usaha ke Tim IT Provinsi.
+          </span>
+        ) : (
+          <span>
+            <b>Per Usaha:</b> Periksa angka ekstrim atau file balasan IPAS yang diunggah ke database tim, lalu masukkan usulan ke Draft Konfirmasi.
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={() => setSubTab(subTab === "ntb" ? "ekstrim" : "ntb")}
+          className="inline-flex shrink-0 items-center gap-1 font-semibold text-orange-700 hover:underline"
+        >
+          {subTab === "ntb" ? "Buka Tab Per Usaha" : "Kembali ke Rekap KBLI"} <ArrowRight className="h-3.5 w-3.5" />
+        </button>
       </div>
 
       {subTab === "ntb" ? (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 md:grid-cols-12">
-            <div className="relative md:col-span-5">
+            <div className="relative md:col-span-3">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <input
                 type="text"
                 value={ntbQ}
-                onChange={(e) => setNtbQ(e.target.value)}
-                placeholder="Cari kode KBLI (mis. 46323) atau kegiatan usaha..."
+                onChange={(e) => {
+                  setNtbQ(e.target.value);
+                  setNtbPage(1);
+                }}
+                placeholder="Cari kode atau kegiatan KBLI..."
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs outline-none focus:border-orange-500 focus:bg-white"
               />
             </div>
 
             <select
               value={ntbKatFilter}
-              onChange={(e) => setNtbKatFilter(e.target.value)}
+              onChange={(e) => {
+                setNtbKatFilter(e.target.value);
+                setNtbKbliFilter("");
+                setNtbPage(1);
+              }}
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-3"
             >
               <option value="">Semua Kategori ({allNtbItems.length} KBLI)</option>
               {ntbCategoryOptions.map(([cat, cnt]) => (
                 <option key={cat} value={cat}>
-                  Kategori {cat} — {NTB_RATIO_RANGES[cat]?.label?.slice(0, 28) || ""} ({cnt})
+                  Kat. {cat} — {NTB_RATIO_RANGES[cat]?.label?.slice(0, 24) || ""} ({cnt})
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={ntbKbliFilter}
+              onChange={(e) => {
+                setNtbKbliFilter(e.target.value);
+                setNtbPage(1);
+              }}
+              aria-label="Filter Kode KBLI NTB"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-2"
+            >
+              <option value="">Semua Kode KBLI ({ntbKbliOptions.length})</option>
+              {ntbKbliOptions.map((opt) => (
+                <option key={opt.kode} value={opt.kode}>
+                  {opt.kode} ({opt.n} usaha)
                 </option>
               ))}
             </select>
 
             <select
               value={ntbFlagFilter}
-              onChange={(e) => setNtbFlagFilter(e.target.value)}
+              onChange={(e) => {
+                setNtbFlagFilter(e.target.value);
+                setNtbPage(1);
+              }}
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-2"
             >
               <option value="">Semua Penyebab</option>
@@ -452,7 +673,10 @@ export default function NtbEkstrimPage() {
               <input
                 type="checkbox"
                 checked={onlyMinus}
-                onChange={(e) => setOnlyMinus(e.target.checked)}
+                onChange={(e) => {
+                  setOnlyMinus(e.target.checked);
+                  setNtbPage(1);
+                }}
               />
               <span>NTB Minus saja</span>
             </label>
@@ -460,15 +684,8 @@ export default function NtbEkstrimPage() {
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
             <span>
-              Menampilkan <b>{ntbItems.length}</b> kode KBLI ({ntbItems.reduce((acc, x) => acc + (x.n_usaha || 0), 0)} total usaha).
+              Total: <b>{ntbItems.length}</b> kode KBLI ({fmtRp(ntbItems.reduce((acc, x) => acc + (x.n_usaha || 0), 0))} usaha).
             </span>
-            <button
-              type="button"
-              onClick={() => setSubTab("ekstrim")}
-              className="inline-flex items-center gap-1 font-semibold text-orange-700 hover:underline"
-            >
-              Sudah terima file Excel balasan IPAS? Buka Tab Per Usaha <ArrowRight className="h-3.5 w-3.5" />
-            </button>
           </div>
 
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
@@ -477,10 +694,10 @@ export default function NtbEkstrimPage() {
                 <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
                   <tr>
                     <th className="px-4 py-3 font-semibold">Kategori, KBLI &amp; Kegiatan</th>
-                    <th className="px-4 py-3 font-semibold">Jumlah Usaha (Isi Rekap)</th>
-                    <th className="px-4 py-3 font-semibold">Total Angka Gabungan</th>
-                    <th className="px-4 py-3 font-semibold">Diagnosa Masalah</th>
-                    <th className="px-4 py-3 text-right font-semibold">Output: Minta Daftar Usaha</th>
+                    <th className="px-4 py-3 font-semibold">Banyaknya Usaha</th>
+                    <th className="px-4 py-3 font-semibold">Total Gabungan</th>
+                    <th className="px-4 py-3 font-semibold">Diagnosa</th>
+                    <th className="px-4 py-3 text-right font-semibold">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -510,8 +727,10 @@ export default function NtbEkstrimPage() {
                       </td>
                     </tr>
                   ) : (
-                    ntbItems.slice(0, 120).map((it) => {
+                    pagedNtbItems.map((it) => {
                       const alreadyIpas = queuedIpasRules.has(String(it.ipas_rule || "").trim());
+                      const { origNtbRatio, refRange, ratioInRef, hasSqlAggregateGap } =
+                        computeNtbDisplayMetrics(it);
                       return (
                         <tr key={it.kbli} className="hover:bg-slate-50/70">
                           <td className="max-w-xs px-4 py-3 align-top">
@@ -533,6 +752,20 @@ export default function NtbEkstrimPage() {
                             <div className={`font-mono font-bold ${it.ntb < 0 ? "text-rose-600" : "text-emerald-700"}`}>
                               Total NTB: {fmtCompactRp(it.ntb)}
                             </div>
+                            <div className="mt-0.5 text-[11px]">
+                              <span className={ratioInRef ? "font-medium text-emerald-700" : "font-medium text-rose-700"}>
+                                NTB/Output: {fmtPct(origNtbRatio)}
+                              </span>
+                              {refRange && (
+                                <span className="ml-1 text-slate-400">
+                                  (Acuan {it.kategori}:{" "}
+                                  {refRange.min === refRange.max
+                                    ? fmtPct(refRange.min)
+                                    : `${fmtPct(refRange.min)}–${fmtPct(refRange.max)}`}
+                                  )
+                                </span>
+                              )}
+                            </div>
                             <div className="mt-0.5 text-[11px] text-slate-500">
                               Pendapatan: {fmtCompactRp(it.total_pendapatan)}
                             </div>
@@ -552,6 +785,11 @@ export default function NtbEkstrimPage() {
                                 );
                               })}
                             </div>
+                            {hasSqlAggregateGap && (
+                              <div className="mt-1 text-[11px] text-slate-500">
+                                Rincian komponen: {fmtCompactRp(it.suggestion.audit.ntb_fasih)} (selisih agregat SQL / pos kembar).
+                              </div>
+                            )}
                             {it.n_usaha > 0 && (
                               <div className="mt-1 text-[11px] text-slate-400">
                                 Rata-rata NTB/usaha: {fmtCompactRp(it.ntb / it.n_usaha)}
@@ -593,36 +831,81 @@ export default function NtbEkstrimPage() {
                 </tbody>
               </table>
             </div>
+            <TablePagination
+              totalItems={ntbItems.length}
+              page={safeNtbPage}
+              pageSize={ntbPageSize}
+              pageSizeOptions={[25, 50, 100, 200]}
+              onPageChange={setNtbPage}
+              onPageSizeChange={setNtbPageSize}
+              itemLabel="KBLI"
+            />
           </div>
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs">
-            <span className="text-slate-600">
-              Daftar di bawah adalah <b>per masing-masing usaha</b> yang siap diberi saran angka perbaikan. Unggah file Excel balasan dari folder <b>Cek IPAS</b> di sini:
-            </span>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
-              <Upload className="h-3.5 w-3.5" /> Tambah File Hasil IPAS (.xlsx)
-              <input
-                type="file"
-                accept=".xlsx"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) appendMicrodataFile(f);
-                  e.target.value = "";
-                }}
-              />
-            </label>
+          <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-slate-600">
+                Unggah file Excel balasan dari folder <b>Cek IPAS</b> — langsung tersimpan di database tim:
+              </span>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
+                <Upload className="h-3.5 w-3.5" /> Upload File Hasil IPAS (.xlsx)
+                <input
+                  type="file"
+                  accept=".xlsx"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) appendMicrodataFile(f);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
+
+            {ipasResultFiles.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
+                <span className="font-semibold text-slate-700">Tersimpan di Database ({ipasResultFiles.length} file):</span>
+                {ipasResultFiles.map((f) => {
+                  const lockedFile = isOwnedByOtherActor(f.uploaded_by_name, summary?.actor_name);
+                  return (
+                    <span
+                      key={f.id}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-[11px] text-indigo-900"
+                      title={`Diunggah ${fmtWib(f.uploaded_at)} oleh ${f.uploaded_by_name}`}
+                    >
+                      <span className="font-medium">{f.file_name}</span>
+                      <span className="text-indigo-700">({f.row_count} usaha · {f.uploaded_by_name})</span>
+                      {lockedFile ? (
+                        <Lock className="h-3 w-3 text-indigo-400" title="File milik akun lain (terkunci)" />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => deleteIpasResultFile(f.id)}
+                          title={`Hapus ${f.file_name} dari database`}
+                          className="rounded p-0.5 text-indigo-500 hover:bg-indigo-100 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 md:grid-cols-12">
-            <div className="relative md:col-span-6">
+            <div className="relative md:col-span-4">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <input
                 type="text"
                 value={eksQ}
-                onChange={(e) => setEksQ(e.target.value)}
+                onChange={(e) => {
+                  setEksQ(e.target.value);
+                  setEksPage(1);
+                }}
                 placeholder="Cari nama usaha, ID Assignment, atau kode KBLI..."
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs outline-none focus:border-orange-500 focus:bg-white"
               />
@@ -630,7 +913,11 @@ export default function NtbEkstrimPage() {
 
             <select
               value={eksKatFilter}
-              onChange={(e) => setEksKatFilter(e.target.value)}
+              onChange={(e) => {
+                setEksKatFilter(e.target.value);
+                setEksKbliFilter("");
+                setEksPage(1);
+              }}
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-3"
             >
               <option value="">Semua Kategori</option>
@@ -642,8 +929,27 @@ export default function NtbEkstrimPage() {
             </select>
 
             <select
+              value={eksKbliFilter}
+              onChange={(e) => {
+                setEksKbliFilter(e.target.value);
+                setEksPage(1);
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-2"
+            >
+              <option value="">Semua Kode KBLI</option>
+              {eksKbliOptions.map((opt) => (
+                <option key={opt.kode} value={opt.kode}>
+                  KBLI {opt.kode} ({opt.count})
+                </option>
+              ))}
+            </select>
+
+            <select
               value={eksSourceFilter}
-              onChange={(e) => setEksSourceFilter(e.target.value)}
+              onChange={(e) => {
+                setEksSourceFilter(e.target.value);
+                setEksPage(1);
+              }}
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-3"
             >
               <option value="">Semua Sumber ({allEksItems.length})</option>
@@ -675,9 +981,11 @@ export default function NtbEkstrimPage() {
                 Tidak ada usaha yang cocok dengan filter di atas.
               </div>
             ) : (
-              eksItems.map((rec) => {
+              pagedEksItems.map((rec) => {
                 const sug = rec.suggestion || runEkstrimSimulation(rec);
                 const sugAudit = sug?.audit;
+                const sugStatuses = evaluateRatioStatuses(sugAudit, sug?.biaya_upah_tahun);
+                const sugChangedVars = getChangedSuggestionVars(rec, sug);
                 return (
                   <div key={rec.row_key} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -694,6 +1002,11 @@ export default function NtbEkstrimPage() {
                             </Badge>
                           )}
                           {rec.in_konfirmasi_drafts && <Badge tone="blue">Sudah Masuk Draft Konfirmasi</Badge>}
+                          {rec.locked_by_name && (
+                            <Badge tone="amber">
+                              <Lock className="h-3 w-3" /> Dikerjakan oleh {rec.locked_by_name}
+                            </Badge>
+                          )}
                         </div>
                         <p className="mt-1 text-xs text-slate-500">
                           ID: <span className="font-mono">{rec.assignment_id || "-"}</span> · Sheet Tujuan:{" "}
@@ -701,20 +1014,39 @@ export default function NtbEkstrimPage() {
                         </p>
                       </div>
 
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleDirectAccept(rec)}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700"
-                        >
-                          <Check className="h-3.5 w-3.5" /> Terima Saran (#DC_04)
-                        </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!rec.locked_by_name &&
+                          (sugChangedVars.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => handleDirectAccept(rec)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700"
+                            >
+                              <Check className="h-3.5 w-3.5" /> Terima Saran (#DC_04)
+                            </button>
+                          ) : sugStatuses?.allStrictOk ? (
+                            <Badge tone="emerald">
+                              <CheckCircle2 className="h-3 w-3" /> Sesuai Acuan (0 Perubahan)
+                            </Badge>
+                          ) : (
+                            <Badge tone="amber">
+                              Dipertahankan · {rec.ub_umkm === "UB" ? "UB/Besar" : "Khusus"} (0 Perubahan)
+                            </Badge>
+                          ))}
                         <button
                           type="button"
                           onClick={() => openDetailFromBusiness(rec)}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                         >
-                          <Edit3 className="h-3.5 w-3.5" /> Detail / Ubah Angka
+                          {rec.locked_by_name ? (
+                            <>
+                              <Eye className="h-3.5 w-3.5" /> Lihat Detail
+                            </>
+                          ) : (
+                            <>
+                              <Edit3 className="h-3.5 w-3.5" /> Detail / Ubah Angka
+                            </>
+                          )}
                         </button>
                       </div>
                     </div>
@@ -756,64 +1088,234 @@ export default function NtbEkstrimPage() {
                       </div>
                     )}
 
-                    <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-bold text-emerald-800">Saran Perbaikan Angka Usaha (#DC_04)</span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {sugAudit?.is_mbg ? (
-                            <Badge tone="emerald">Pendapatan/Biaya {fmtPct(sugAudit.ratio_mbg)} · Sesuai</Badge>
-                          ) : (
-                            <>
-                              <Badge tone="emerald">NTB/Output {fmtPct(sugAudit?.ratio_ntb)} · Sesuai</Badge>
-                              {rec.kategori === "G" && (
-                                <Badge tone="emerald">COGS {fmtPct(sugAudit?.ratio_cogs)} · Sesuai</Badge>
-                              )}
-                              <Badge tone="emerald">Output/Aset {fmtPct(sugAudit?.ratio_aset)} · Sesuai</Badge>
-                            </>
+                    {(() => {
+                      const previewRows = [
+                        {
+                          label: "Tenaga Kerja (Total)",
+                          before: Number(rec.total_tk_jk || 0),
+                          after: Number(sug.total_tk_jk ?? rec.total_tk_jk ?? 0),
+                          unit: "orang",
+                          extreme: rec.total_tk_jk >= 10000 || (String(rec.skala_usaha || "").toLowerCase() === "mikro" && rec.total_tk_jk >= 100),
+                        },
+                        {
+                          label: "Pendapatan Utama",
+                          before: Number(rec.pendapatan_utama_tahun || 0),
+                          after: Number(sug.pendapatan_utama_tahun || 0),
+                          unit: "Rp",
+                        },
+                        ...(Number(rec.pendapatan_lain_tahun || 0) > 0 || Number(sug.pendapatan_lain_tahun || 0) > 0
+                          ? [
+                              {
+                                label: "Pendapatan Lainnya",
+                                before: Number(rec.pendapatan_lain_tahun || 0),
+                                after: Number(sug.pendapatan_lain_tahun || 0),
+                                unit: "Rp",
+                              },
+                            ]
+                          : []),
+                        ...(rec.kategori === "G" ||
+                        Number(rec.biaya_pembelian_tahun || 0) > 0 ||
+                        Number(sug.biaya_pembelian_tahun || 0) > 0
+                          ? [
+                              {
+                                label: "Biaya Pembelian Barang",
+                                before: Number(rec.biaya_pembelian_tahun || 0),
+                                after: Number(sug.biaya_pembelian_tahun || 0),
+                                unit: "Rp",
+                              },
+                            ]
+                          : []),
+                        {
+                          label: "Biaya Produksi",
+                          before: Number(rec.biaya_produksi_tahun || 0),
+                          after: Number(sug.biaya_produksi_tahun || 0),
+                          unit: "Rp",
+                        },
+                        {
+                          label: "Biaya Operasional",
+                          before: Number(rec.biaya_operasional_tahun || 0),
+                          after: Number(sug.biaya_operasional_tahun || 0),
+                          unit: "Rp",
+                        },
+                        ...(Number(rec.biaya_non_operasional_tahun || 0) > 0 ||
+                        Number(sug.biaya_non_operasional_tahun || 0) > 0
+                          ? [
+                              {
+                                label: "Biaya Non-Operasional",
+                                before: Number(rec.biaya_non_operasional_tahun || 0),
+                                after: Number(sug.biaya_non_operasional_tahun || 0),
+                                unit: "Rp",
+                              },
+                            ]
+                          : []),
+                        {
+                          label: "Upah & Gaji Pekerja",
+                          before: Number(rec.biaya_upah_tahun || 0),
+                          after: Number(sug.biaya_upah_tahun || 0),
+                          unit: "Rp",
+                        },
+                        {
+                          label: "Total Pengeluaran",
+                          before: Number(rec.total_pengeluaran_tahun || 0),
+                          after: Number(sug.total_pengeluaran_tahun || 0),
+                          unit: "Rp",
+                          isSummary: true,
+                        },
+                        {
+                          label: "Total Nilai Aset",
+                          before: Number(rec.total_aset_tahun || 0),
+                          after: Number(sug.total_aset_tahun || 0),
+                          unit: "Rp",
+                        },
+                        {
+                          label: "Perkiraan NTB",
+                          before: Number(rec.audit?.ntb_fasih || 0),
+                          after: Number(sugAudit?.ntb_fasih || 0),
+                          unit: "Rp",
+                          isSummary: true,
+                        },
+                      ];
+
+                      return (
+                        <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/35 p-4 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-emerald-800">
+                              {sugChangedVars.length > 0
+                                ? "Perbandingan Rincian: Data Awal → Saran Perbaikan (#DC_04)"
+                                : "Ringkasan Evaluasi Rincian (Data Dipertahankan)"}
+                            </span>
+                            {sugStatuses && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {sugAudit?.is_mbg ? (
+                                  <Badge tone={sugStatuses.mbgBadge.tone}>
+                                    Pendapatan/Biaya {fmtPct(sugAudit.ratio_mbg)} · {sugStatuses.mbgBadge.cardShort}
+                                  </Badge>
+                                ) : (
+                                  <>
+                                    <Badge tone={sugStatuses.ntbBadge.tone}>
+                                      NTB/Output {fmtPct(sugAudit?.ratio_ntb)} · {sugStatuses.ntbBadge.cardShort}
+                                    </Badge>
+                                    {rec.kategori === "G" && (
+                                      <Badge tone={sugStatuses.cogsBadge.tone}>
+                                        COGS {fmtPct(sugAudit?.ratio_cogs)} · {sugStatuses.cogsBadge.cardShort}
+                                      </Badge>
+                                    )}
+                                    <Badge tone={sugStatuses.asetBadge.tone}>
+                                      Output/Aset {fmtPct(sugAudit?.ratio_aset)} · {sugStatuses.asetBadge.cardShort}
+                                    </Badge>
+                                    {Number(sug.biaya_upah_tahun || 0) > 0 && (
+                                      <Badge tone={sugStatuses.upahBadge.tone}>
+                                        Upah/NTB {fmtPct(sugAudit?.ratio_upah)} · {sugStatuses.upahBadge.cardShort}
+                                      </Badge>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                            <table className="w-full text-left text-xs">
+                              <thead className="bg-slate-50 text-slate-500">
+                                <tr>
+                                  <th className="px-3 py-2 font-medium">Komponen Data</th>
+                                  <th className="px-3 py-2 text-right font-medium">Data Awal</th>
+                                  <th className="px-3 py-2 text-right font-medium">Saran Perbaikan</th>
+                                  <th className="px-3 py-2 text-center font-medium">Status</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {previewRows.map((row) => {
+                                  const changed = Math.round(row.before) !== Math.round(row.after);
+                                  const fmtCell = (v) =>
+                                    row.unit === "orang" ? `${fmtRp(v)} org` : `Rp ${fmtRp(v)}`;
+                                  const scaleHint = (v) =>
+                                    row.unit === "Rp" && Math.abs(v) >= 1000000
+                                      ? ` (${fmtCompactRp(v)})`
+                                      : "";
+                                  return (
+                                    <tr
+                                      key={row.label}
+                                      className={
+                                        row.isSummary
+                                          ? "bg-slate-50/90 font-semibold"
+                                          : changed
+                                            ? "bg-orange-50/35"
+                                            : ""
+                                      }
+                                    >
+                                      <td className="px-3 py-2 text-slate-700">{row.label}</td>
+                                      <td className="px-3 py-2 text-right font-mono">
+                                        <span
+                                          className={
+                                            row.extreme || (changed && !row.isSummary)
+                                              ? "rounded bg-rose-50 px-1.5 py-0.5 text-rose-700"
+                                              : "text-slate-600"
+                                          }
+                                        >
+                                          {fmtCell(row.before)}
+                                        </span>
+                                        {scaleHint(row.before) && (
+                                          <span className="ml-1 font-sans text-[10px] text-slate-400">
+                                            {scaleHint(row.before)}
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-2 text-right font-mono font-semibold text-slate-900">
+                                        <span className={changed ? "text-emerald-700" : "text-slate-700"}>
+                                          {fmtCell(row.after)}
+                                        </span>
+                                        {scaleHint(row.after) && (
+                                          <span className="ml-1 font-sans text-[10px] font-normal text-slate-400">
+                                            {scaleHint(row.after)}
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-2 text-center">
+                                        {row.extreme ? (
+                                          <Badge tone="rose">Ekstrem</Badge>
+                                        ) : changed ? (
+                                          <Badge tone="amber">Diubah</Badge>
+                                        ) : (
+                                          <span className="text-[11px] text-slate-400">Tetap</span>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          {sug.notes?.length > 0 && (
+                            <ul className="list-disc space-y-0.5 pl-4 text-slate-600">
+                              {sug.notes.map((n, idx) => (
+                                <li key={idx}>{n}</li>
+                              ))}
+                            </ul>
                           )}
                         </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                        <div>
-                          <div className="text-slate-500">Saran Pendapatan</div>
-                          <div className="font-mono font-bold text-slate-900">
-                            Rp {fmtRp(sug.pendapatan_utama_tahun)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-slate-500">Saran Total Biaya</div>
-                          <div className="font-mono font-bold text-slate-900">
-                            Rp {fmtRp(sug.total_pengeluaran_tahun)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-slate-500">Perkiraan NTB</div>
-                          <div className="font-mono font-bold text-emerald-700">
-                            Rp {fmtRp(sugAudit?.ntb_fasih)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-slate-500">Saran Total Aset</div>
-                          <div className="font-mono font-bold text-slate-900">
-                            Rp {fmtRp(sug.total_aset_tahun)}
-                          </div>
-                        </div>
-                      </div>
-
-                      {sug.notes?.length > 0 && (
-                        <ul className="list-disc space-y-0.5 pl-4 text-slate-600">
-                          {sug.notes.map((n, idx) => (
-                            <li key={idx}>{n}</li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
+                      );
+                    })()}
                   </div>
                 );
               })
             )}
           </div>
+
+          {eksItems.length > 0 && (
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+              <TablePagination
+                totalItems={eksItems.length}
+                page={safeEksPage}
+                pageSize={eksPageSize}
+                pageSizeOptions={[10, 25, 50, 100]}
+                onPageChange={setEksPage}
+                onPageSizeChange={setEksPageSize}
+                itemLabel="usaha"
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -847,6 +1349,26 @@ export default function NtbEkstrimPage() {
                 <div className={`mt-0.5 font-mono font-bold ${rekapDetail.ntb < 0 ? "text-rose-600" : "text-emerald-700"}`}>
                   Rp {fmtRp(rekapDetail.ntb)}
                 </div>
+                {(() => {
+                  const m = computeNtbDisplayMetrics(rekapDetail);
+                  if (!m) return null;
+                  return (
+                    <div className="mt-0.5 text-[11px]">
+                      <span className={m.ratioInRef ? "font-medium text-emerald-700" : "font-medium text-rose-700"}>
+                        NTB/Output: {fmtPct(m.origNtbRatio)}
+                      </span>
+                      {m.refRange && (
+                        <span className="ml-1 text-slate-400">
+                          (Acuan:{" "}
+                          {m.refRange.min === m.refRange.max
+                            ? fmtPct(m.refRange.min)
+                            : `${fmtPct(m.refRange.min)}–${fmtPct(m.refRange.max)}`}
+                          )
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
               <div>
                 <div className="text-slate-400">Pendapatan Utama + Lain</div>
@@ -910,108 +1432,217 @@ export default function NtbEkstrimPage() {
         )}
       </Modal>
 
-      {/* Modal Ubah Angka & Kirim Draft per Individu Usaha (Tab 2) */}
+      {/* Modal Ubah Angka Before vs After & Kirim Draft per Individu Usaha (Tab 2) */}
       <Modal
         open={Boolean(activeRec && form)}
         onClose={() => setActiveRec(null)}
-        title={`Detail Saran Perbaikan — ${activeRec?.nama_usaha || ""}`}
-        subtitle={`Kategori ${form?.kategori || "-"} · KBLI ${form?.kbli_akhir || "-"} · Nilai awal & rasio kewajaran dihitung otomatis.`}
-        maxWidth="max-w-3xl"
+        title={`Perbaikan Data Ekstrim (Before → After) — ${activeRec?.nama_usaha || ""}`}
+        subtitle={`Kategori ${form?.kategori || "-"} · KBLI ${form?.kbli_akhir || "-"} · Bandingkan data awal dengan usulan perbaikan secara langsung.`}
+        maxWidth="max-w-4xl"
       >
-        {form && (
-          <div className="space-y-5 text-xs">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {[
-                ["pendapatan_utama_tahun", "Pendapatan Utama / Penjualan (Rp)"],
-                ["pendapatan_lain_tahun", "Pendapatan Lainnya (Rp)"],
-                ["biaya_pembelian_tahun", "Biaya Pembelian Barang Dagangan (Rp)"],
-                ["biaya_produksi_tahun", "Biaya Produksi (Rp)"],
-                ["biaya_operasional_tahun", "Biaya Operasional (Rp)"],
-                ["biaya_upah_tahun", "Upah & Gaji Pekerja (Rp)"],
-                ["total_aset_tahun", "Total Nilai Aset (Rp)"],
-              ].map(([key, label]) => (
-                <div key={key}>
-                  <label className="mb-1 block font-medium text-slate-700">{label}</label>
-                  <input
-                    type="number"
-                    value={form[key] ?? 0}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, [key]: Number(e.target.value || 0) }))
-                    }
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono outline-none focus:border-orange-500"
-                  />
+        {form && activeRec && (
+          <div className="space-y-4 text-xs">
+            {activeRec.locked_by_name && (
+              <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-amber-900">
+                <Lock className="h-4 w-4 shrink-0 text-amber-700" />
+                <span>
+                  Usaha ini sudah dikerjakan ke Draft Konfirmasi oleh <b>{activeRec.locked_by_name}</b>. Mode baca saja — akun lain tidak dapat mengubah draft ini.
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+              <span className="text-[11px] text-slate-600">
+                Titik ribuan (<span className="font-mono">150.000.000</span>) hanya ditampilkan di web agar mudah dibaca; saat diekspor ke Excel tetap berupa angka murni tanpa titik.
+              </span>
+              {!activeRec.locked_by_name && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const freshSug = activeRec.suggestion || runEkstrimSimulation(activeRec);
+                      applyFormSnapshot(buildFormFromRecord(activeRec, freshSug));
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" /> Isi Sesuai Saran Sistem
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyFormSnapshot(buildFormFromRecord(activeRec, activeRec))}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" /> Reset ke Data Awal
+                  </button>
                 </div>
-              ))}
+              )}
             </div>
 
-            {simResult && (
+            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500">
+                  <tr>
+                    <th className="px-3.5 py-2.5 font-semibold">Rincian Kuesioner</th>
+                    <th className="px-3.5 py-2.5 text-right font-semibold">Data Awal (Fasih / IPAS)</th>
+                    <th className="px-3.5 py-2.5 text-right font-semibold">Usulan Perbaikan (Edit)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {EKSTRIM_EDIT_ROWS.map((row, idx) => {
+                    const prevGroup = idx > 0 ? EKSTRIM_EDIT_ROWS[idx - 1].group : "";
+                    const origVal = Math.round(Number(activeRec[row.key] || 0));
+                    const curVal = Math.round(Number(form[row.key] || 0));
+                    const isChanged = origVal !== curVal;
+                    const isExtremeField =
+                      (row.group === "Tenaga Kerja" &&
+                        (Number(activeRec.total_tk_jk || 0) >= 10000 ||
+                          (String(activeRec.skala_usaha || "").toLowerCase() === "mikro" &&
+                            Number(activeRec.total_tk_jk || 0) >= 100))) ||
+                      origVal >= 999999999999;
+
+                    return (
+                      <Fragment key={row.key}>
+                        {prevGroup !== row.group && (
+                          <tr className="bg-slate-50/90">
+                            <td colSpan={3} className="px-3.5 py-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                              {row.group}
+                            </td>
+                          </tr>
+                        )}
+                        <tr className={isChanged ? "bg-orange-50/25" : ""}>
+                          <td className="px-3.5 py-2.5 align-middle">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-slate-800">{row.label}</span>
+                              {isChanged && <Badge tone="amber">Diubah</Badge>}
+                            </div>
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right align-middle">
+                            <div
+                              className={`inline-block rounded-lg border px-2.5 py-1.5 font-mono font-semibold ${
+                                isChanged || isExtremeField
+                                  ? "border-rose-200 bg-rose-50/80 text-rose-700"
+                                  : "border-slate-200 bg-slate-50 text-slate-600"
+                              }`}
+                            >
+                              {row.unit === "Rp" ? `Rp ${fmtRp(origVal)}` : `${fmtRp(origVal)} orang`}
+                            </div>
+                            {row.unit === "Rp" && origVal >= 1000000 && (
+                              <div className="mt-0.5 text-[10px] text-slate-400">≈ {fmtCompactRp(origVal)}</div>
+                            )}
+                          </td>
+                          <td className="min-w-[230px] px-3.5 py-2.5 align-middle">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <div className="flex-1">
+                                <FormattedNumberInput
+                                  ariaLabel={row.label}
+                                  disabled={Boolean(activeRec.locked_by_name)}
+                                  prefix={row.unit === "Rp" ? "Rp" : ""}
+                                  suffix={row.unit === "orang" ? "orang" : ""}
+                                  value={curVal}
+                                  onValueChange={(v) => updateFormField(row.key, v)}
+                                  className={
+                                    isChanged
+                                      ? "border-emerald-400 bg-emerald-50/40 font-bold text-slate-900 focus:border-emerald-600"
+                                      : "border-slate-200 bg-white text-slate-800 focus:border-orange-500 disabled:bg-slate-50 disabled:text-slate-500"
+                                  }
+                                />
+                              </div>
+                              {isChanged && !activeRec.locked_by_name && (
+                                <button
+                                  type="button"
+                                  onClick={() => updateFormField(row.key, origVal)}
+                                  title={`Kembalikan ${row.label} ke nilai awal`}
+                                  className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                            {row.unit === "Rp" && curVal >= 1000000 && (
+                              <div className="mt-0.5 text-right text-[10px] font-medium text-slate-500">
+                                ≈ {fmtCompactRp(curVal)}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {liveResult && (
               <div className="space-y-4 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <div>
-                    <div className="text-slate-500">Saran Pendapatan</div>
-                    <div className="font-mono font-bold text-slate-900">
-                      Rp {fmtRp(simResult.pendapatan_utama_tahun)}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="text-[11px] text-slate-500">Total Pendapatan (Utama + Lain)</div>
+                    <div className="mt-0.5 font-mono text-sm font-bold text-slate-900">
+                      Rp {fmtRp(liveResult.total_pendapatan_tahun)}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-400">
+                      Awal: Rp {fmtRp(activeRec.total_pendapatan_tahun)}
                     </div>
                   </div>
-                  <div>
-                    <div className="text-slate-500">Saran Total Biaya</div>
-                    <div className="font-mono font-bold text-slate-900">
-                      Rp {fmtRp(simResult.total_pengeluaran_tahun)}
+                  <div className="rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="text-[11px] text-slate-500">Total Biaya (Produksi + Ops + Pembelian + Upah)</div>
+                    <div className="mt-0.5 font-mono text-sm font-bold text-slate-900">
+                      Rp {fmtRp(liveResult.total_pengeluaran_tahun)}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-400">
+                      Awal: Rp {fmtRp(activeRec.total_pengeluaran_tahun)}
                     </div>
                   </div>
-                  <div>
-                    <div className="text-slate-500">Perkiraan NTB</div>
-                    <div className="font-mono font-bold text-emerald-700">
-                      Rp {fmtRp(simResult.audit?.ntb_fasih)}
+                  <div className="rounded-lg border border-emerald-200 bg-white p-3">
+                    <div className="text-[11px] text-slate-500">Perkiraan NTB Hasil Edit</div>
+                    <div
+                      className={`mt-0.5 font-mono text-sm font-bold ${
+                        (liveResult.audit?.ntb_fasih || 0) < 0 ? "text-rose-600" : "text-emerald-700"
+                      }`}
+                    >
+                      Rp {fmtRp(liveResult.audit?.ntb_fasih)}
                     </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500">Saran Total Aset</div>
-                    <div className="font-mono font-bold text-slate-900">
-                      Rp {fmtRp(simResult.total_aset_tahun)}
+                    <div className="mt-0.5 text-[10px] text-slate-400">
+                      Awal: Rp {fmtRp(activeRec.audit?.ntb_fasih)}
                     </div>
                   </div>
                 </div>
 
-                <RatioSummaryGrid audit={audit} upahVal={simResult.biaya_upah_tahun} />
-
-                {simResult.notes?.length > 0 && (
-                  <ul className="list-disc space-y-0.5 pl-4 text-slate-600">
-                    {simResult.notes.map((n, idx) => (
-                      <li key={idx}>{n}</li>
-                    ))}
-                  </ul>
-                )}
+                <RatioSummaryGrid audit={audit} upahVal={liveResult.biaya_upah_tahun} />
 
                 <div className="space-y-3 border-t border-emerald-200/70 pt-3">
-                  <div className="font-semibold text-slate-800">
-                    Pilih rincian yang akan dikirim ke Draft Konfirmasi Data:
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-slate-800">
+                      Otomatis dikirim ke Draft Konfirmasi Data ({autoModifiedRows.length} rincian dimodifikasi):
+                    </div>
+                    <span className="text-[11px] text-slate-500">
+                      Terdeteksi otomatis dari angka yang berubah
+                    </span>
                   </div>
-                  <div className="flex flex-wrap gap-3">
-                    {[
-                      ["pendapatan_utama", "Pendapatan Utama"],
-                      ["biaya_pembelian", "Biaya Pembelian"],
-                      ["biaya_produksi", "Biaya Produksi"],
-                      ["biaya_operasional", "Biaya Operasional"],
-                      ["upah", "Upah/Gaji"],
-                      ["total_aset", "Total Aset"],
-                    ].map(([vk, label]) => (
-                      <label key={vk} className="flex cursor-pointer items-center gap-1.5 text-slate-700">
-                        <input
-                          type="checkbox"
-                          checked={sendVars.includes(vk)}
-                          onChange={() => toggleVar(vk)}
-                        />
-                        <span>{label}</span>
-                      </label>
-                    ))}
-                  </div>
+                  {autoModifiedRows.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {autoModifiedRows.map((row) => (
+                        <span
+                          key={row.stdKey}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-800"
+                        >
+                          <Check className="h-3 w-3 text-emerald-600" />
+                          {row.label}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-dashed border-slate-200 bg-white/70 px-3 py-2 text-[11px] text-slate-500">
+                      Belum ada angka yang dimodifikasi dari Data Awal. Ubah salah satu angka di atas jika ingin mengusulkan perbaikan.
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                     <select
+                      disabled={Boolean(activeRec.locked_by_name)}
                       value={remarkCode}
                       onChange={(e) => setRemarkCode(e.target.value)}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 outline-none"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 outline-none disabled:bg-slate-50"
                     >
                       {Object.entries(summary?.constants?.remark_codes || {}).map(([code, desc]) => (
                         <option key={code} value={code}>
@@ -1021,22 +1652,33 @@ export default function NtbEkstrimPage() {
                     </select>
                     <input
                       type="text"
+                      disabled={Boolean(activeRec.locked_by_name)}
                       value={alasan}
                       onChange={(e) => setAlasan(e.target.value)}
                       placeholder="Catatan singkat..."
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-2 outline-none sm:col-span-2"
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-2 outline-none disabled:bg-slate-50 sm:col-span-2"
                     />
                   </div>
 
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={handleSaveModal}
-                      className="rounded-xl bg-orange-600 px-4 py-2 font-semibold text-white hover:bg-orange-700"
-                    >
-                      Masukkan ke Draft Konfirmasi
-                    </button>
-                  </div>
+                  {!activeRec.locked_by_name && (
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveRec(null)}
+                        className="rounded-xl border border-slate-200 bg-white px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveModal}
+                        disabled={autoSendVars.length === 0}
+                        className="rounded-xl bg-orange-600 px-4 py-2 font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
+                      >
+                        Masukkan ke Draft Konfirmasi ({autoSendVars.length})
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

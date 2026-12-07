@@ -7,9 +7,27 @@ import {
   buildEmptyInputsMeta,
   computeExistingKonfirmasiPairs,
   computeVerifiedKbliKeys,
+  DEFAULT_ACTOR_NAME,
+  isOwnedByOtherActor,
+  isSameActor,
   makeSyncId,
   normalizeActorName,
 } from "./syncState.js";
+
+function httpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+async function touchActorLastActive(client, actorName) {
+  const clean = String(actorName || "").trim();
+  if (!clean || clean.toLowerCase() === DEFAULT_ACTOR_NAME.toLowerCase()) return;
+  await client.query(
+    `UPDATE team_actors SET last_active_at = NOW() WHERE satker = $1 AND LOWER(name) = LOWER($2)`,
+    [SATKER_CODE, clean]
+  );
+}
 
 function toIsoOrNull(val) {
   if (!val) return null;
@@ -106,7 +124,7 @@ async function bulkInsertKonfirmasiDrafts(client, items, actorName) {
       items.map((d) => String(d.keterangan || "")),
       items.map((d) => String(d.kategori || "")),
       items.map((d) => String(d.kbli || "")),
-      items.map((d) => normalizeActorName(d.updated_by_name || actor)),
+      items.map(() => actor),
     ]
   );
 }
@@ -151,73 +169,88 @@ async function bulkInsertKbliDecisions(client, entries, actorName) {
       entries.map((d) => String(d.alasan || "")),
       entries.map((d) => d.sync_konfirmasi !== false),
       entries.map((d) => String(d.target_sheet || "")),
-      entries.map((d) => normalizeActorName(d.updated_by_name || actor)),
+      entries.map(() => actor),
     ]
   );
 }
 
 /** Fetches parsed source datasets + metadata (omitting file_bytes for zero wasted egress) and team decisions. */
-export async function getWorkspaceState() {
+export async function getWorkspaceState({ requestedActor = "" } = {}) {
   await ensureDbSchema();
 
-  const [sourceRes, statusRes, kbliRes, ekstrimRes, konfRes, ipasRes, logsRes] = await Promise.all([
-    // Omit parsed_json for large slots (kbli, ntb) so /api/sync/state stays well below Vercel's 4.5 MB payload limit;
-    // clients hydrate those slots from IndexedDB by file_sha256 or fetch raw .xlsx via /api/sync/source/[slot].
-    query(
-      `SELECT slot_key, file_name, file_last_modified,
-              CASE WHEN slot_key IN ('kbli', 'ntb') THEN NULL ELSE parsed_json END AS parsed_json,
-              synced_by_name, updated_at
-       FROM source_files
-       WHERE satker = $1`,
-      [SATKER_CODE]
-    ),
-    query(
-      `SELECT slot_key, file_name, file_last_modified, file_sha256, file_size_bytes,
-              row_count, delta_summary, synced_by_name, synced_at
-       FROM source_sync_status
-       WHERE satker = $1`,
-      [SATKER_CODE]
-    ),
-    query(
-      `SELECT row_key, assignment_id, index1, status_verifikasi, kategori_final,
-              kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet,
-              updated_by_name, updated_at
-       FROM kbli_decisions
-       WHERE satker = $1`,
-      [SATKER_CODE]
-    ),
-    query(
-      `SELECT row_key, payload, updated_by_name, updated_at
-       FROM ekstrim_decisions
-       WHERE satker = $1`,
-      [SATKER_CODE]
-    ),
-    query(
-      `SELECT id, source, source_key, target_sheet, kab_kota, kecamatan, desa,
-              sls, sub_sls, id_assignment, index_1, code_identity, nama_usaha, ub_umkm,
-              variabel, deskripsi, nilai_asal, nilai_usulan, tindak_lanjut, keterangan, kategori, kbli,
-              updated_by_name, updated_at
-       FROM konfirmasi_drafts
-       WHERE satker = $1
-       ORDER BY updated_at ASC`,
-      [SATKER_CODE]
-    ),
-    query(
-      `SELECT id, satker, nama, deskripsi, variabel, rule, created_by_name, created_at
-       FROM ipas_drafts
-       WHERE satker = $1
-       ORDER BY created_at ASC`,
-      [SATKER_CODE]
-    ),
-    query(
-      `SELECT id, action_type, summary, actor_name, created_at
-       FROM sync_logs
-       WHERE satker = $1
-       ORDER BY created_at DESC
-       LIMIT 30`,
-      [SATKER_CODE]
-    ),
-  ]);
+  const [sourceRes, statusRes, kbliRes, ekstrimRes, konfRes, ipasRes, ipasResultsRes, logsRes, actorsRes] =
+    await Promise.all([
+      // Omit parsed_json for large slots (kbli, ntb) so /api/sync/state stays well below Vercel's 4.5 MB payload limit;
+      // clients hydrate those slots from IndexedDB by file_sha256 or fetch raw .xlsx via /api/sync/source/[slot].
+      query(
+        `SELECT slot_key, file_name, file_last_modified,
+                CASE WHEN slot_key IN ('kbli', 'ntb') THEN NULL ELSE parsed_json END AS parsed_json,
+                synced_by_name, updated_at
+         FROM source_files
+         WHERE satker = $1`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT slot_key, file_name, file_last_modified, file_sha256, file_size_bytes,
+                row_count, delta_summary, synced_by_name, synced_at
+         FROM source_sync_status
+         WHERE satker = $1`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT row_key, assignment_id, index1, status_verifikasi, kategori_final,
+                kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet,
+                updated_by_name, updated_at
+         FROM kbli_decisions
+         WHERE satker = $1`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT row_key, payload, updated_by_name, updated_at
+         FROM ekstrim_decisions
+         WHERE satker = $1`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT id, source, source_key, target_sheet, kab_kota, kecamatan, desa,
+                sls, sub_sls, id_assignment, index_1, code_identity, nama_usaha, ub_umkm,
+                variabel, deskripsi, nilai_asal, nilai_usulan, tindak_lanjut, keterangan, kategori, kbli,
+                updated_by_name, updated_at
+         FROM konfirmasi_drafts
+         WHERE satker = $1
+         ORDER BY updated_at ASC`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT id, satker, nama, deskripsi, variabel, rule, created_by_name, created_at
+         FROM ipas_drafts
+         WHERE satker = $1
+         ORDER BY created_at ASC`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT id, file_name, file_sha256, row_count, records_json, uploaded_by_name, uploaded_at
+         FROM ipas_result_files
+         WHERE satker = $1
+         ORDER BY uploaded_at DESC`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT id, action_type, summary, actor_name, created_at
+         FROM sync_logs
+         WHERE satker = $1
+         ORDER BY created_at DESC
+         LIMIT 150`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT name, created_at, last_active_at
+         FROM team_actors
+         WHERE satker = $1
+         ORDER BY LOWER(name) ASC, created_at ASC`,
+        [SATKER_CODE]
+      ),
+    ]);
 
   const inputs = buildEmptyInputsMeta();
   const datasets = {};
@@ -343,6 +376,28 @@ export async function getWorkspaceState() {
       }
     : null;
 
+  const teamActors = actorsRes.rows.map((r) => ({
+    name: r.name,
+    created_at: toIsoOrNull(r.created_at),
+    last_active_at: toIsoOrNull(r.last_active_at),
+  }));
+
+  const cleanedReqActor = String(requestedActor || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const currentActor =
+    (cleanedReqActor &&
+      teamActors.find((a) => a.name.toLowerCase() === cleanedReqActor)?.name) ||
+    "";
+
+  const ipasResultFiles = ipasResultsRes.rows.map((r) => ({
+    id: r.id,
+    file_name: r.file_name,
+    file_sha256: r.file_sha256,
+    row_count: Number(r.row_count || 0),
+    records: Array.isArray(r.records_json) ? r.records_json : [],
+    uploaded_by_name: r.uploaded_by_name || `Tim ${SATKER_CODE}`,
+    uploaded_at: toIsoOrNull(r.uploaded_at),
+  }));
+
   return {
     db_connected: true,
     satker: SATKER_CODE,
@@ -352,8 +407,11 @@ export async function getWorkspaceState() {
     ekstrim_decisions: ekstrimDecisions,
     konfirmasi_drafts: konfirmasiDrafts,
     ipas_drafts: ipasDrafts,
+    ipas_result_files: ipasResultFiles,
     source_sync_status: sourceSyncStatus,
     sync_logs: syncLogs,
+    team_actors: teamActors,
+    current_actor: currentActor,
     last_source_sync: lastSourceSync,
     last_decision_sync: lastDecisionSync,
   };
@@ -475,6 +533,7 @@ export async function upsertSourceFile({
       summary: `Upload ${slot.toUpperCase()}: ${fileName} (${deltaSummary})`,
       actorName: actor,
     });
+    await touchActorLastActive(client, actor);
 
     const st = statusRes.rows[0];
     return {
@@ -497,6 +556,60 @@ export async function upsertSourceFile({
   });
 }
 
+async function assertOwnKbliRows(client, rowKeys, actor) {
+  const keys = Array.from(new Set((rowKeys || []).map((k) => String(k || "")).filter(Boolean)));
+  if (keys.length === 0) return;
+  const res = await client.query(
+    `SELECT row_key, updated_by_name
+     FROM kbli_decisions
+     WHERE satker = $1 AND row_key = ANY($2::text[])`,
+    [SATKER_CODE, keys]
+  );
+  const foreign = res.rows.find((r) => isOwnedByOtherActor(r.updated_by_name, actor));
+  if (foreign) {
+    throw httpError(
+      403,
+      `Baris KBLI ini sudah dikerjakan oleh ${foreign.updated_by_name} dan tidak dapat diubah oleh ${actor}.`
+    );
+  }
+}
+
+async function assertOwnKonfirmasiDraftIds(client, ids, actor) {
+  const idList = Array.from(new Set((ids || []).map((id) => String(id || "")).filter(Boolean)));
+  if (idList.length === 0) return;
+  const res = await client.query(
+    `SELECT id, updated_by_name
+     FROM konfirmasi_drafts
+     WHERE satker = $1 AND id = ANY($2::text[])`,
+    [SATKER_CODE, idList]
+  );
+  const foreign = res.rows.find((r) => isOwnedByOtherActor(r.updated_by_name, actor));
+  if (foreign) {
+    throw httpError(
+      403,
+      `Draft konfirmasi ini dibuat oleh ${foreign.updated_by_name} dan tidak dapat diubah oleh ${actor}.`
+    );
+  }
+}
+
+async function assertOwnKonfirmasiByKbliSourceKeys(client, sourceKeys, actor) {
+  const keys = Array.from(new Set((sourceKeys || []).map((k) => String(k || "")).filter(Boolean)));
+  if (keys.length === 0) return;
+  const res = await client.query(
+    `SELECT source_key, updated_by_name
+     FROM konfirmasi_drafts
+     WHERE satker = $1 AND source = 'kbli' AND source_key = ANY($2::text[])`,
+    [SATKER_CODE, keys]
+  );
+  const foreign = res.rows.find((r) => isOwnedByOtherActor(r.updated_by_name, actor));
+  if (foreign) {
+    throw httpError(
+      403,
+      `Draft konfirmasi KBLI ini dibuat oleh ${foreign.updated_by_name} dan tidak dapat diubah oleh ${actor}.`
+    );
+  }
+}
+
 export async function upsertKbliDecisionsBatch({
   decisions = [],
   konfirmasiDrafts = [],
@@ -507,14 +620,18 @@ export async function upsertKbliDecisionsBatch({
   await ensureDbSchema();
   const actor = normalizeActorName(actorName);
   return withTransaction(async (client) => {
-    await bulkInsertKbliDecisions(client, decisions, actor);
-
+    const decisionKeys = decisions.map((d) => String(d.row_key || "")).filter(Boolean);
     const keysToDelete = Array.from(
       new Set([
         ...(deleteKonfSourceKeys || []),
         ...konfirmasiDrafts.map((d) => d.source_key).filter(Boolean),
       ])
     );
+
+    await assertOwnKbliRows(client, decisionKeys, actor);
+    await assertOwnKonfirmasiByKbliSourceKeys(client, keysToDelete, actor);
+    await bulkInsertKbliDecisions(client, decisions, actor);
+
     if (keysToDelete.length > 0) {
       await client.query(
         `DELETE FROM konfirmasi_drafts
@@ -529,6 +646,7 @@ export async function upsertKbliDecisionsBatch({
       summary: actionLabel || `Simpan ${decisions.length} keputusan KBLI`,
       actorName: actor,
     });
+    await touchActorLastActive(client, actor);
     return { updated_at: new Date().toISOString(), actor_name: actor };
   });
 }
@@ -545,9 +663,11 @@ export async function deleteKbliDecisionsDb({ rowKey = "", rowKeys = [], bulkMod
     if (bulkMode === "AUTO_KEEP" || bulkMode === "TETAP") {
       const del = await client.query(
         `DELETE FROM kbli_decisions
-         WHERE satker = $1 AND status_verifikasi = 'Sudah Verifikasi (Tetap)'
+         WHERE satker = $1
+           AND status_verifikasi = 'Sudah Verifikasi (Tetap)'
+           AND (LOWER(updated_by_name) = LOWER($2) OR LOWER(updated_by_name) = LOWER($3))
          RETURNING row_key`,
-        [SATKER_CODE]
+        [SATKER_CODE, actor, DEFAULT_ACTOR_NAME]
       );
       deletedCount = del.rowCount || 0;
       const keys = del.rows.map((r) => r.row_key).filter(Boolean);
@@ -559,11 +679,27 @@ export async function deleteKbliDecisionsDb({ rowKey = "", rowKeys = [], bulkMod
       }
       label = `Batalkan ${deletedCount} keputusan KBLI (Tetap)`;
     } else if (bulkMode === "ALL") {
+      const foreignRes = await client.query(
+        `SELECT updated_by_name FROM kbli_decisions
+         WHERE satker = $1
+           AND LOWER(updated_by_name) <> LOWER($2)
+           AND LOWER(updated_by_name) <> LOWER($3)
+         LIMIT 1`,
+        [SATKER_CODE, actor, DEFAULT_ACTOR_NAME]
+      );
+      if (foreignRes.rowCount > 0) {
+        throw httpError(
+          403,
+          `Tidak dapat mereset semua keputusan karena terdapat baris milik ${foreignRes.rows[0].updated_by_name}.`
+        );
+      }
       const del = await client.query(`DELETE FROM kbli_decisions WHERE satker = $1`, [SATKER_CODE]);
       deletedCount = del.rowCount || 0;
       await client.query(`DELETE FROM konfirmasi_drafts WHERE satker = $1 AND source = 'kbli'`, [SATKER_CODE]);
-      label = `Reset seluruh ${deletedCount} keputusan KBLI`;
+      label = `Reset ${deletedCount} keputusan KBLI milik ${actor}`;
     } else if (keyList.length > 0) {
+      await assertOwnKbliRows(client, keyList, actor);
+      await assertOwnKonfirmasiByKbliSourceKeys(client, keyList, actor);
       const del = await client.query(
         `DELETE FROM kbli_decisions WHERE satker = $1 AND row_key = ANY($2::text[])`,
         [SATKER_CODE, keyList]
@@ -581,6 +717,7 @@ export async function deleteKbliDecisionsDb({ rowKey = "", rowKeys = [], bulkMod
       summary: label || "Batalkan keputusan KBLI",
       actorName: actor,
     });
+    await touchActorLastActive(client, actor);
     return { deleted: deletedCount, updated_at: new Date().toISOString(), actor_name: actor };
   });
 }
@@ -589,12 +726,18 @@ export async function upsertKonfirmasiDraftsBatchDb({ items = [], actorName }) {
   await ensureDbSchema();
   const actor = normalizeActorName(actorName);
   return withTransaction(async (client) => {
+    await assertOwnKonfirmasiDraftIds(
+      client,
+      items.map((d) => d.id),
+      actor
+    );
     await bulkInsertKonfirmasiDrafts(client, items, actor);
     await appendSyncLog(client, {
       actionType: "konfirmasi",
       summary: `Simpan ${items.length} draft Konfirmasi Data`,
       actorName: actor,
     });
+    await touchActorLastActive(client, actor);
     return { updated_at: new Date().toISOString(), actor_name: actor };
   });
 }
@@ -603,6 +746,16 @@ export async function deleteKonfirmasiDraftDb({ id, actorName }) {
   await ensureDbSchema();
   const actor = normalizeActorName(actorName);
   return withTransaction(async (client) => {
+    const existingRes = await client.query(
+      `SELECT id, updated_by_name, nama_usaha FROM konfirmasi_drafts WHERE id = $1 AND satker = $2 LIMIT 1`,
+      [id, SATKER_CODE]
+    );
+    if (existingRes.rowCount > 0 && isOwnedByOtherActor(existingRes.rows[0].updated_by_name, actor)) {
+      throw httpError(
+        403,
+        `Draft konfirmasi ini dibuat oleh ${existingRes.rows[0].updated_by_name} dan tidak dapat dihapus oleh ${actor}.`
+      );
+    }
     const res = await client.query(
       `DELETE FROM konfirmasi_drafts WHERE id = $1 AND satker = $2 RETURNING nama_usaha, variabel`,
       [id, SATKER_CODE]
@@ -613,6 +766,7 @@ export async function deleteKonfirmasiDraftDb({ id, actorName }) {
       summary: `Hapus draft konfirmasi${label}`,
       actorName: actor,
     });
+    await touchActorLastActive(client, actor);
     return { deleted: res.rowCount || 0, updated_at: new Date().toISOString(), actor_name: actor };
   });
 }
@@ -623,9 +777,7 @@ export async function addIpasDraftDb({ draft, actorName }) {
   const satker = String(draft?.satker || SATKER_CODE).trim();
   const rule = String(draft?.rule || "").trim();
   if (!rule) {
-    const err = new Error("Syarat filter IPAS tidak boleh kosong.");
-    err.statusCode = 400;
-    throw err;
+    throw httpError(400, "Syarat filter IPAS tidak boleh kosong.");
   }
 
   return withTransaction(async (client) => {
@@ -634,13 +786,11 @@ export async function addIpasDraftDb({ draft, actorName }) {
       [satker, rule]
     );
     if (dup.rowCount > 0) {
-      const err = new Error("Permintaan dengan syarat filter ini sudah ada di antrean.");
-      err.statusCode = 409;
-      throw err;
+      throw httpError(409, "Permintaan dengan syarat filter ini sudah ada di antrean.");
     }
 
     const id = String(draft?.id || makeSyncId("ipas"));
-    const nama = String(draft?.nama || actor).trim() || actor;
+    const nama = actor;
     const deskripsi = String(draft?.deskripsi || "").trim();
     const variabel = String(draft?.variabel || "semua variabel").trim();
 
@@ -655,6 +805,7 @@ export async function addIpasDraftDb({ draft, actorName }) {
       summary: `Tambah permintaan IPAS: ${deskripsi || rule.slice(0, 60)}`,
       actorName: actor,
     });
+    await touchActorLastActive(client, actor);
 
     return {
       draft: {
@@ -676,6 +827,19 @@ export async function deleteIpasDraftDb({ id, actorName }) {
   await ensureDbSchema();
   const actor = normalizeActorName(actorName);
   return withTransaction(async (client) => {
+    const existingRes = await client.query(
+      `SELECT id, created_by_name, nama, deskripsi FROM ipas_drafts WHERE id = $1 AND satker = $2 LIMIT 1`,
+      [id, SATKER_CODE]
+    );
+    if (existingRes.rowCount > 0) {
+      const owner = existingRes.rows[0].created_by_name || existingRes.rows[0].nama;
+      if (isOwnedByOtherActor(owner, actor)) {
+        throw httpError(
+          403,
+          `Permintaan IPAS ini dibuat oleh ${owner} dan tidak dapat dihapus oleh ${actor}.`
+        );
+      }
+    }
     const res = await client.query(
       `DELETE FROM ipas_drafts WHERE id = $1 AND satker = $2 RETURNING deskripsi`,
       [id, SATKER_CODE]
@@ -685,6 +849,7 @@ export async function deleteIpasDraftDb({ id, actorName }) {
       summary: `Hapus permintaan IPAS${res.rows[0]?.deskripsi ? `: ${res.rows[0].deskripsi.slice(0, 50)}` : ""}`,
       actorName: actor,
     });
+    await touchActorLastActive(client, actor);
     return { deleted: res.rowCount || 0, updated_at: new Date().toISOString(), actor_name: actor };
   });
 }
@@ -693,6 +858,16 @@ export async function upsertEkstrimDecisionDb({ rowKey, payload, actorName }) {
   await ensureDbSchema();
   const actor = normalizeActorName(actorName);
   return withTransaction(async (client) => {
+    const existingRes = await client.query(
+      `SELECT updated_by_name FROM ekstrim_decisions WHERE row_key = $1 AND satker = $2 LIMIT 1`,
+      [String(rowKey), SATKER_CODE]
+    );
+    if (existingRes.rowCount > 0 && isOwnedByOtherActor(existingRes.rows[0].updated_by_name, actor)) {
+      throw httpError(
+        403,
+        `Penyesuaian data ekstrim ini dibuat oleh ${existingRes.rows[0].updated_by_name} dan tidak dapat diubah oleh ${actor}.`
+      );
+    }
     await client.query(
       `INSERT INTO ekstrim_decisions (row_key, satker, payload, updated_by_name, updated_at)
        VALUES ($1, $2, $3::jsonb, $4, NOW())
@@ -707,6 +882,7 @@ export async function upsertEkstrimDecisionDb({ rowKey, payload, actorName }) {
       summary: `Simpan penyesuaian data ekstrim (${rowKey})`,
       actorName: actor,
     });
+    await touchActorLastActive(client, actor);
     return { updated_at: new Date().toISOString(), actor_name: actor };
   });
 }
@@ -722,23 +898,44 @@ export async function applyWorkspaceSyncAction({
   await ensureDbSchema();
   const actor = normalizeActorName(actorName);
 
-  return withTransaction(async (client) => {
-    if (action === "reset" || action === "replace") {
-      await client.query(`DELETE FROM kbli_decisions WHERE satker = $1`, [SATKER_CODE]);
-      await client.query(`DELETE FROM ekstrim_decisions WHERE satker = $1`, [SATKER_CODE]);
-      await client.query(`DELETE FROM konfirmasi_drafts WHERE satker = $1`, [SATKER_CODE]);
-      await client.query(`DELETE FROM ipas_drafts WHERE satker = $1`, [SATKER_CODE]);
-    }
+  if (action === "reset" || action === "replace") {
+    throw httpError(
+      403,
+      "Aksi reset atau timpa progres global dinonaktifkan agar pekerjaan pemegang akun lain tetap aman."
+    );
+  }
 
-    if (action === "replace" || action === "merge") {
+  return withTransaction(async (client) => {
+    if (action === "merge") {
       const kbliEntries = Object.entries(kbliDecisions || {}).map(([rowKey, dec]) => ({
         row_key: rowKey,
         ...(dec || {}),
       }));
+      await assertOwnKbliRows(
+        client,
+        kbliEntries.map((d) => d.row_key),
+        actor
+      );
+      await assertOwnKonfirmasiDraftIds(
+        client,
+        (konfirmasiDrafts || []).map((d) => d?.id),
+        actor
+      );
+
       await bulkInsertKbliDecisions(client, kbliEntries, actor);
 
       const eksEntries = Object.entries(ekstrimDecisions || {});
       for (const [rk, payload] of eksEntries) {
+        const cur = await client.query(
+          `SELECT updated_by_name FROM ekstrim_decisions WHERE row_key = $1 AND satker = $2 LIMIT 1`,
+          [rk, SATKER_CODE]
+        );
+        if (cur.rowCount > 0 && isOwnedByOtherActor(cur.rows[0].updated_by_name, actor)) {
+          throw httpError(
+            403,
+            `Data ekstrim (${rk}) dimiliki oleh ${cur.rows[0].updated_by_name} dan tidak dapat ditimpa.`
+          );
+        }
         await client.query(
           `INSERT INTO ekstrim_decisions (row_key, satker, payload, updated_by_name, updated_at)
            VALUES ($1, $2, $3::jsonb, $4, NOW())
@@ -764,28 +961,249 @@ export async function applyWorkspaceSyncAction({
           [
             String(ip.id || makeSyncId("ipas")),
             sat,
-            String(ip.nama || actor),
+            actor,
             String(ip.deskripsi || ""),
             String(ip.variabel || "semua variabel"),
             rule,
-            normalizeActorName(ip.created_by_name || actor),
+            actor,
           ]
         );
       }
     }
 
-    const msgMap = {
-      reset: "Mengosongkan progres kerja tim di Neon",
-      replace: `Menimpa progres Neon (${Object.keys(kbliDecisions || {}).length} KBLI, ${(konfirmasiDrafts || []).length} konfirmasi)`,
-      merge: `Menggabungkan progres ke Neon (${Object.keys(kbliDecisions || {}).length} KBLI, ${(konfirmasiDrafts || []).length} konfirmasi)`,
-    };
-
     await appendSyncLog(client, {
       actionType: "workspace",
-      summary: msgMap[action] || "Sinkronisasi progres tim",
+      summary: `Menggabungkan progres ke database (${Object.keys(kbliDecisions || {}).length} KBLI, ${(konfirmasiDrafts || []).length} konfirmasi)`,
       actorName: actor,
     });
+    await touchActorLastActive(client, actor);
 
     return { ok: true, updated_at: new Date().toISOString(), actor_name: actor };
+  });
+}
+
+function normalizeTeamActorInput(rawName) {
+  return String(rawName || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60);
+}
+
+/** Resolves a registered team actor canonical name from Neon Postgres, or returns "" if missing. */
+export async function getVerifiedTeamActorDb(rawName) {
+  await ensureDbSchema();
+  const name = normalizeTeamActorInput(rawName);
+  if (!name) return "";
+  const res = await query(
+    `SELECT name FROM team_actors WHERE satker = $1 AND LOWER(name) = LOWER($2) LIMIT 1`,
+    [SATKER_CODE, name]
+  );
+  return res.rows[0]?.name || "";
+}
+
+/** Lists shared team account holders stored in Neon Postgres. */
+export async function listTeamActorsDb() {
+  await ensureDbSchema();
+  const res = await query(
+    `SELECT name, created_at, last_active_at
+     FROM team_actors
+     WHERE satker = $1
+     ORDER BY LOWER(name) ASC, created_at ASC`,
+    [SATKER_CODE]
+  );
+  return res.rows.map((r) => ({
+    name: r.name,
+    created_at: toIsoOrNull(r.created_at),
+    last_active_at: toIsoOrNull(r.last_active_at),
+  }));
+}
+
+/** Registers or activates a team account holder name in Neon Postgres and returns the canonical list. */
+export async function addOrSelectTeamActorDb(
+  rawName,
+  { createIfMissing = true, rejectIfExists = false } = {}
+) {
+  await ensureDbSchema();
+  const name = normalizeTeamActorInput(rawName);
+  if (name.length < 2) {
+    throw httpError(400, "Nama pemegang akun minimal 2 huruf.");
+  }
+  const existing = await query(
+    `SELECT name FROM team_actors WHERE satker = $1 AND LOWER(name) = LOWER($2) LIMIT 1`,
+    [SATKER_CODE, name]
+  );
+  let canonicalName = existing.rows[0]?.name || "";
+  if (canonicalName) {
+    if (rejectIfExists) {
+      throw httpError(
+        409,
+        `Nama pemegang akun "${canonicalName}" sudah terdaftar di tim. Klik nama tersebut dari daftar untuk masuk.`
+      );
+    }
+    await query(
+      `UPDATE team_actors SET last_active_at = NOW() WHERE name = $1 AND satker = $2`,
+      [canonicalName, SATKER_CODE]
+    );
+  } else if (createIfMissing) {
+    await query(
+      `INSERT INTO team_actors (name, satker, created_at, last_active_at)
+       VALUES ($1, $2, NOW(), NOW())
+       ON CONFLICT (name) DO UPDATE SET last_active_at = NOW()`,
+      [name, SATKER_CODE]
+    );
+    canonicalName = name;
+  } else {
+    throw httpError(400, "Nama pemegang akun tidak ditemukan di database tim.");
+  }
+  const teamActors = await listTeamActorsDb();
+  return { actor: canonicalName, team_actors: teamActors };
+}
+
+/** Removes ONLY the requesting actor's own account entry from the shared registry in Neon Postgres. */
+export async function deleteTeamActorDb(rawName, { requestingActor = "" } = {}) {
+  await ensureDbSchema();
+  const name = normalizeTeamActorInput(rawName);
+  if (!name) return { deleted: false, team_actors: await listTeamActorsDb() };
+  const requester = normalizeTeamActorInput(requestingActor);
+  if (!requester || !isSameActor(requester, name)) {
+    throw httpError(
+      403,
+      "Pemegang akun tidak diizinkan menghapus atau memodifikasi akun pemegang akun lain."
+    );
+  }
+  const res = await query(
+    `DELETE FROM team_actors
+     WHERE satker = $1 AND LOWER(name) = LOWER($2)`,
+    [SATKER_CODE, name]
+  );
+  return { deleted: res.rowCount > 0, team_actors: await listTeamActorsDb() };
+}
+
+/** Stores parsed IPAS response microdata records in Neon Postgres so all teammates see them. */
+export async function upsertIpasResultFileDb({ fileName, sha256, records = [], actorName }) {
+  await ensureDbSchema();
+  const actor = normalizeActorName(actorName);
+  return withTransaction(async (client) => {
+    const existingRes = await client.query(
+      `SELECT id, file_sha256, uploaded_by_name FROM ipas_result_files
+       WHERE satker = $1 AND (file_sha256 = $2 OR LOWER(file_name) = LOWER($3))
+       ORDER BY uploaded_at DESC`,
+      [SATKER_CODE, String(sha256), String(fileName)]
+    );
+    const sameHashOther = existingRes.rows.find(
+      (r) => r.file_sha256 === String(sha256) && isOwnedByOtherActor(r.uploaded_by_name, actor)
+    );
+    if (sameHashOther) {
+      throw httpError(
+        409,
+        `File Hasil IPAS identik sudah diunggah sebelumnya oleh ${sameHashOther.uploaded_by_name}.`
+      );
+    }
+    const ownExisting = existingRes.rows.find((r) => !isOwnedByOtherActor(r.uploaded_by_name, actor));
+    const id = ownExisting?.id || makeSyncId("ipasres");
+    const taggedRecords = (records || []).map((r) => ({
+      ...r,
+      from_ipas: true,
+      source_file: String(fileName),
+    }));
+
+    await client.query(
+      `INSERT INTO ipas_result_files (
+        id, satker, file_name, file_sha256, row_count, records_json, uploaded_by_name, uploaded_at
+      )
+      VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, NOW())
+      ON CONFLICT (id) DO UPDATE SET
+        file_name = EXCLUDED.file_name,
+        file_sha256 = EXCLUDED.file_sha256,
+        row_count = EXCLUDED.row_count,
+        records_json = EXCLUDED.records_json,
+        uploaded_by_name = EXCLUDED.uploaded_by_name,
+        uploaded_at = NOW()`,
+      [id, SATKER_CODE, String(fileName), String(sha256), taggedRecords.length, JSON.stringify(taggedRecords), actor]
+    );
+
+    await appendSyncLog(client, {
+      actionType: "ipas_result",
+      summary: `Upload Hasil IPAS: ${fileName} (${taggedRecords.length} usaha 3206)`,
+      actorName: actor,
+    });
+    await touchActorLastActive(client, actor);
+
+    const listRes = await client.query(
+      `SELECT id, file_name, file_sha256, row_count, records_json, uploaded_by_name, uploaded_at
+       FROM ipas_result_files
+       WHERE satker = $1
+       ORDER BY uploaded_at DESC`,
+      [SATKER_CODE]
+    );
+
+    return {
+      id,
+      file_name: fileName,
+      row_count: taggedRecords.length,
+      uploaded_at: new Date().toISOString(),
+      uploaded_by_name: actor,
+      ipas_result_files: listRes.rows.map((r) => ({
+        id: r.id,
+        file_name: r.file_name,
+        file_sha256: r.file_sha256,
+        row_count: Number(r.row_count || 0),
+        records: Array.isArray(r.records_json) ? r.records_json : [],
+        uploaded_by_name: r.uploaded_by_name || `Tim ${SATKER_CODE}`,
+        uploaded_at: toIsoOrNull(r.uploaded_at),
+      })),
+    };
+  });
+}
+
+/** Deletes a saved IPAS result file ONLY if owned by the requesting actor. */
+export async function deleteIpasResultFileDb(id, actorName) {
+  await ensureDbSchema();
+  const actor = normalizeActorName(actorName);
+  return withTransaction(async (client) => {
+    const existingRes = await client.query(
+      `SELECT id, file_name, uploaded_by_name FROM ipas_result_files WHERE id = $1 AND satker = $2 LIMIT 1`,
+      [String(id || ""), SATKER_CODE]
+    );
+    if (existingRes.rowCount > 0 && isOwnedByOtherActor(existingRes.rows[0].uploaded_by_name, actor)) {
+      throw httpError(
+        403,
+        `File Hasil IPAS "${existingRes.rows[0].file_name}" diunggah oleh ${existingRes.rows[0].uploaded_by_name} dan tidak dapat dihapus oleh ${actor}.`
+      );
+    }
+
+    const res = await client.query(
+      `DELETE FROM ipas_result_files
+       WHERE id = $1 AND satker = $2
+       RETURNING file_name`,
+      [String(id || ""), SATKER_CODE]
+    );
+    if (res.rowCount > 0) {
+      await appendSyncLog(client, {
+        actionType: "ipas_result",
+        summary: `Hapus file Hasil IPAS: ${res.rows[0].file_name}`,
+        actorName: actor,
+      });
+    }
+    await touchActorLastActive(client, actor);
+    const listRes = await client.query(
+      `SELECT id, file_name, file_sha256, row_count, records_json, uploaded_by_name, uploaded_at
+       FROM ipas_result_files
+       WHERE satker = $1
+       ORDER BY uploaded_at DESC`,
+      [SATKER_CODE]
+    );
+    return {
+      deleted: res.rowCount > 0,
+      ipas_result_files: listRes.rows.map((r) => ({
+        id: r.id,
+        file_name: r.file_name,
+        file_sha256: r.file_sha256,
+        row_count: Number(r.row_count || 0),
+        records: Array.isArray(r.records_json) ? r.records_json : [],
+        uploaded_by_name: r.uploaded_by_name || `Tim ${SATKER_CODE}`,
+        uploaded_at: toIsoOrNull(r.uploaded_at),
+      })),
+    };
   });
 }

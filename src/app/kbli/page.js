@@ -1,17 +1,18 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Check, Edit3, ExternalLink, Search, ChevronLeft, ChevronRight, Lock, Undo2, X } from "lucide-react";
+import { Check, Edit3, ExternalLink, Eye, Search, Lock, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
 import { NTB_RATIO_RANGES } from "@/lib/engines/constants";
 import { inferPreferredCategory, searchMasterKbli } from "@/lib/engines/kbliMaster";
 import { KBLI_ERROR_LABEL, KBLI_TIER_LABEL } from "@/lib/formatters";
+import { isOwnedByOtherActor } from "@/lib/syncState";
 import Badge from "@/components/Badge";
 import Modal from "@/components/Modal";
+import TablePagination from "@/components/TablePagination";
 
 const CATEGORY_LIST = "ABCDEFGHIJKLMNOPQRSTUV".split("");
-const PAGE_SIZE = 30;
 
 export default function KbliPage() {
   const {
@@ -20,15 +21,17 @@ export default function KbliPage() {
     deleteKbliDecision,
     deleteKbliDecisionsBatch,
     applySelectedKbliDecisions,
-    setUploadModalOpen,
+    loadSingleSlotFile,
   } = useSession();
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
 
   const [q, setQ] = useState("");
   const [reviewStatus, setReviewStatus] = useState("PENDING");
   const [recTier, setRecTier] = useState("");
   const [jenisError, setJenisError] = useState("");
   const [kategoriAsal, setKategoriAsal] = useState("");
+  const [kodeKbliFilter, setKodeKbliFilter] = useState("");
   const [selectedKeys, setSelectedKeys] = useState(() => new Set());
   const [selectionBusy, setSelectionBusy] = useState(false);
 
@@ -42,15 +45,35 @@ export default function KbliPage() {
   const [masterKat, setMasterKat] = useState("");
 
   const allRecords = summary?.datasets?.kbliRecords || [];
+  const currentActor = summary?.actor_name || "";
+
+  const kbliCodeOptions = useMemo(() => {
+    const counts = new Map();
+    for (const r of allRecords) {
+      if (kategoriAsal && r.kategori_asal !== kategoriAsal && r.rec_kategori !== kategoriAsal) {
+        continue;
+      }
+      const code = r.kbli_asal || r.rec_kbli || "";
+      if (!code) continue;
+      counts.set(code, (counts.get(code) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([kode, count]) => ({ kode, count }));
+  }, [allRecords, kategoriAsal]);
 
   const filtered = useMemo(() => {
     const ql = q.trim().toLowerCase();
     return allRecords.filter((r) => {
       if (jenisError && r.jenis_error !== jenisError) return false;
       if (recTier && r.rec_tier !== recTier) return false;
-      if (kategoriAsal && r.kategori_asal !== kategoriAsal) return false;
+      if (kategoriAsal && r.kategori_asal !== kategoriAsal && r.rec_kategori !== kategoriAsal) return false;
+      if (kodeKbliFilter && r.kbli_asal !== kodeKbliFilter && r.rec_kbli !== kodeKbliFilter) return false;
       const dec = r.decision;
       if (reviewStatus === "REVIEWED" && !dec) return false;
+      if (reviewStatus === "MY_REVIEWED" && (!dec || isOwnedByOtherActor(dec.updated_by_name, currentActor))) {
+        return false;
+      }
       if (reviewStatus === "PENDING" && dec) return false;
       if (
         reviewStatus === "CHANGED" &&
@@ -64,12 +87,12 @@ export default function KbliPage() {
       }
       return true;
     });
-  }, [allRecords, q, reviewStatus, recTier, jenisError, kategoriAsal]);
+  }, [allRecords, q, reviewStatus, recTier, jenisError, kategoriAsal, kodeKbliFilter, currentActor]);
 
   const total = filtered.length;
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
   const safePage = Math.min(page, totalPages);
-  const items = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const items = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   const masterResults = useMemo(
     () => (activeRow ? searchMasterKbli(masterQuery, masterKat, 20) : []),
@@ -113,7 +136,13 @@ export default function KbliPage() {
     }
   };
 
-  const pageKeys = useMemo(() => items.map((r) => r.row_key), [items]);
+  const pageKeys = useMemo(
+    () =>
+      items
+        .filter((r) => !(r.decision && isOwnedByOtherActor(r.decision.updated_by_name, currentActor)))
+        .map((r) => r.row_key),
+    [items, currentActor]
+  );
   const allOnPageSelected = pageKeys.length > 0 && pageKeys.every((k) => selectedKeys.has(k));
 
   const toggleRowSelection = (rowKey) => {
@@ -143,12 +172,13 @@ export default function KbliPage() {
     const canUndo = [];
     for (const rec of allRecords) {
       if (!selectedKeys.has(rec.row_key)) continue;
+      if (rec.decision && isOwnedByOtherActor(rec.decision.updated_by_name, currentActor)) continue;
       if (rec.rec_kbli) canAccept.push(rec.row_key);
       if (!rec.is_invalid_asal && rec.kbli_asal) canKeep.push(rec.row_key);
       if (rec.decision) canUndo.push(rec.row_key);
     }
     return { canAccept, canKeep, canUndo };
-  }, [allRecords, selectedKeys]);
+  }, [allRecords, selectedKeys, currentActor]);
 
   const handleApplySelected = async (actionType) => {
     const targetKeys = actionType === "KEEP_ORIGINAL" ? selectedStats.canKeep : selectedStats.canAccept;
@@ -163,7 +193,7 @@ export default function KbliPage() {
           : `${res.applied || 0} usaha terpilih menerima saran.`
       );
     } catch (err) {
-      toast.error(err.message || "Gagal menyimpan pilihan ke Database Neon.");
+      toast.error(err.message || "Gagal menyimpan pilihan ke database.");
     } finally {
       setSelectionBusy(false);
     }
@@ -208,90 +238,131 @@ export default function KbliPage() {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Cek &amp; Perbaiki KBLI</h1>
           <p className="mt-0.5 text-sm text-slate-500">
-            Menampilkan {total} usaha sesuai filter · Centang kotak baris untuk memilih lebih dari satu, atau klik Terima / Tetap / Detail.
+            Cocokkan kode KBLI dengan kegiatan usaha. Centang beberapa baris sekaligus atau klik aksi per baris.
           </p>
         </div>
 
-        <div className="text-xs text-slate-500">
-          Sudah dicek: <b className="text-slate-900">{summary?.kbli?.reviewed_in_session || 0}</b> / {summary?.kbli?.total || 0} usaha
+        <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-600">
+          Progres Tim: <b className="text-slate-900">{summary?.kbli?.reviewed_in_session || 0}</b> /{" "}
+          {summary?.kbli?.total || 0} usaha
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="relative lg:col-span-2">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-          <input
-            type="text"
-            value={q}
+      <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-3.5">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="relative lg:col-span-2">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              value={q}
+              onChange={(e) => {
+                setQ(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Cari nama usaha, kegiatan, produk, atau kode..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs text-slate-800 outline-none focus:border-orange-400 focus:bg-white"
+            />
+          </div>
+
+          <select
+            value={reviewStatus}
             onChange={(e) => {
-              setQ(e.target.value);
+              setReviewStatus(e.target.value);
               setPage(1);
             }}
-            placeholder="Cari nama usaha, kegiatan, produk, atau kode..."
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs text-slate-800 outline-none focus:border-slate-400 focus:bg-white"
-          />
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none focus:border-orange-400"
+          >
+            <option value="">Semua Status Cek</option>
+            <option value="PENDING">Belum Dicek</option>
+            <option value="MY_REVIEWED">Sudah Saya Cek</option>
+            <option value="REVIEWED">Sudah Dicek (Semua Tim)</option>
+            <option value="CHANGED">Hanya yang Diubah</option>
+          </select>
+
+          <select
+            value={recTier}
+            onChange={(e) => {
+              setRecTier(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none focus:border-orange-400"
+          >
+            <option value="">Semua Status</option>
+            <option value="AUTO_KEEP">Sudah Cocok</option>
+            <option value="RULE_KEYWORD">Saran Otomatis</option>
+            <option value="HIGH_SUGGEST">Saran Kuat</option>
+            <option value="SUGGEST_13B">Sesuai Kategori</option>
+            <option value="NEEDS_REVIEW">Perlu Cek</option>
+            <option value="INVALID_ASAL">Kode Kosong</option>
+          </select>
         </div>
 
-        <select
-          value={reviewStatus}
-          onChange={(e) => {
-            setReviewStatus(e.target.value);
-            setPage(1);
-          }}
-          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none"
-        >
-          <option value="">Semua Status Cek</option>
-          <option value="PENDING">Belum Dicek</option>
-          <option value="REVIEWED">Sudah Dicek</option>
-          <option value="CHANGED">Hanya yang Diubah</option>
-        </select>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            value={kategoriAsal}
+            onChange={(e) => {
+              setKategoriAsal(e.target.value);
+              setKodeKbliFilter("");
+              setPage(1);
+            }}
+            aria-label="Filter Kategori"
+            className="min-w-[190px] flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none focus:border-orange-400 sm:flex-none"
+          >
+            <option value="">Semua Kategori (A–V)</option>
+            {CATEGORY_LIST.map((c) => (
+              <option key={c} value={c}>
+                Kategori {c} — {NTB_RATIO_RANGES[c]?.label?.split(";")[0] || c}
+              </option>
+            ))}
+          </select>
 
-        <select
-          value={recTier}
-          onChange={(e) => {
-            setRecTier(e.target.value);
-            setPage(1);
-          }}
-          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none"
-        >
-          <option value="">Semua Tingkat Saran</option>
-          <option value="AUTO_KEEP">Sesuai Asal (Tetap)</option>
-          <option value="RULE_KEYWORD">Cocok Kata Kunci</option>
-          <option value="HIGH_SUGGEST">Saran Kuat</option>
-          <option value="SUGGEST_13B">Sesuai Kategori</option>
-          <option value="NEEDS_REVIEW">Perlu Dicek Manual</option>
-          <option value="INVALID_ASAL">Kode Awal Kosong/Salah</option>
-        </select>
+          <select
+            value={kodeKbliFilter}
+            onChange={(e) => {
+              setKodeKbliFilter(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter Kode KBLI"
+            className="min-w-[190px] flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none focus:border-orange-400 sm:flex-none"
+          >
+            <option value="">Semua Kode KBLI ({kbliCodeOptions.length})</option>
+            {kbliCodeOptions.map((item) => (
+              <option key={item.kode} value={item.kode}>
+                KBLI {item.kode} ({item.count} usaha)
+              </option>
+            ))}
+          </select>
 
-        <div className="flex gap-2">
           <select
             value={jenisError}
             onChange={(e) => {
               setJenisError(e.target.value);
               setPage(1);
             }}
-            className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700 outline-none"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none focus:border-orange-400"
           >
-            <option value="">Semua Sumber</option>
-            <option value="LAYER_1">Kategori Bentrok</option>
-            <option value="LAYER_3">Cek Kegiatan</option>
+            <option value="">Semua Sumber Pemeriksaan</option>
+            <option value="LAYER_1">Kategori Bentrok (R13b)</option>
+            <option value="LAYER_3">Cek Kesesuaian Kegiatan</option>
           </select>
 
-          <select
-            value={kategoriAsal}
-            onChange={(e) => {
-              setKategoriAsal(e.target.value);
-              setPage(1);
-            }}
-            className="w-24 rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 outline-none"
-          >
-            <option value="">Kat.</option>
-            {CATEGORY_LIST.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
+          {(q || reviewStatus !== "PENDING" || recTier || jenisError || kategoriAsal || kodeKbliFilter) && (
+            <button
+              type="button"
+              onClick={() => {
+                setQ("");
+                setReviewStatus("PENDING");
+                setRecTier("");
+                setJenisError("");
+                setKategoriAsal("");
+                setKodeKbliFilter("");
+                setPage(1);
+              }}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100"
+            >
+              Reset Filter
+            </button>
+          )}
         </div>
       </div>
 
@@ -367,14 +438,20 @@ export default function KbliPage() {
               {allRecords.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
-                    <div>Belum ada data KBLI yang dimuat.</div>
-                    <button
-                      type="button"
-                      onClick={() => setUploadModalOpen(true)}
-                      className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700"
-                    >
-                      Upload File KBLI (.xlsx)
-                    </button>
+                    <div>Belum ada data KBLI yang dimuat di database.</div>
+                    <label className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700">
+                      Upload File KBLI (3206.xlsx)
+                      <input
+                        type="file"
+                        accept=".xlsx"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = "";
+                          if (f) loadSingleSlotFile("kbli", f);
+                        }}
+                      />
+                    </label>
                   </td>
                 </tr>
               ) : items.length === 0 ? (
@@ -385,11 +462,16 @@ export default function KbliPage() {
                 </tr>
               ) : (
                 items.map((r) => {
-                  const tier = KBLI_TIER_LABEL[r.rec_tier] || { text: "Perlu Dicek", tone: "slate" };
+                  const tier = KBLI_TIER_LABEL[r.rec_tier] || {
+                    text: "Perlu Cek",
+                    dot: "bg-slate-400",
+                    cls: "bg-slate-100 text-slate-600 border-slate-200",
+                  };
                   const dec = r.decision;
+                  const lockedByOther = Boolean(dec && isOwnedByOtherActor(dec.updated_by_name, currentActor));
                   const errLabel = KBLI_ERROR_LABEL[r.jenis_error] || r.jenis_error;
                   const canKeep = !r.is_invalid_asal && r.kbli_asal;
-                  const checked = selectedKeys.has(r.row_key);
+                  const checked = !lockedByOther && selectedKeys.has(r.row_key);
 
                   return (
                     <tr
@@ -399,10 +481,12 @@ export default function KbliPage() {
                       <td className="px-3 py-3 text-center align-top">
                         <input
                           type="checkbox"
+                          disabled={lockedByOther}
                           checked={checked}
-                          onChange={() => toggleRowSelection(r.row_key)}
+                          onChange={() => !lockedByOther && toggleRowSelection(r.row_key)}
+                          title={lockedByOther ? `Dikerjakan oleh ${dec.updated_by_name} (terkunci)` : `Pilih ${r.nama_usaha}`}
                           aria-label={`Pilih ${r.nama_usaha}`}
-                          className="mt-0.5 h-4 w-4 cursor-pointer rounded border-slate-300 accent-orange-600"
+                          className="mt-0.5 h-4 w-4 cursor-pointer rounded border-slate-300 accent-orange-600 disabled:cursor-not-allowed disabled:opacity-40"
                         />
                       </td>
                       <td className="max-w-xs px-4 py-3 align-top">
@@ -439,22 +523,34 @@ export default function KbliPage() {
                               {r.rec_kbli === r.kbli_asal ? "Tetap: " : ""}
                               {r.rec_kategori} {r.rec_kbli}
                             </div>
-                            <div className="mt-0.5 max-w-[230px] line-clamp-2 text-slate-700">
+                            <div className="mt-0.5 max-w-[240px] line-clamp-2 text-slate-700">
                               {r.rec_judul || "-"}
                             </div>
                             {r.rec_reason && r.rec_reason !== r.rec_judul && (
-                              <div className="mt-0.5 max-w-[230px] line-clamp-2 text-[11px] text-slate-400" title={r.rec_reason}>
+                              <div className="mt-0.5 max-w-[240px] line-clamp-1 text-[11px] text-slate-400" title={r.rec_reason}>
                                 {r.rec_reason}
                               </div>
                             )}
                           </>
                         ) : (
-                          <div>
-                            <span className="font-medium text-slate-500">Perlu cek manual</span>
-                            {r.rec_reason && (
-                              <div className="mt-0.5 max-w-[230px] line-clamp-2 text-[11px] text-slate-400" title={r.rec_reason}>
-                                {r.rec_reason}
+                          <div className="max-w-[240px] space-y-0.5">
+                            <span className="font-medium text-amber-700" title={r.rec_reason || "Perlu cek kategori dan uraian"}>
+                              Belum ada saran utama
+                            </span>
+                            {r.alt_kbli ? (
+                              <div className="text-[11px] text-slate-600">
+                                Alternatif lokal:{" "}
+                                <b className="font-mono text-slate-900">
+                                  {r.alt_kategori} {r.alt_kbli}
+                                </b>{" "}
+                                — {r.alt_judul}
                               </div>
+                            ) : (
+                              r.rec_reason && (
+                                <div className="line-clamp-2 text-[11px] text-slate-400" title={r.rec_reason}>
+                                  {r.rec_reason}
+                                </div>
+                              )
                             )}
                           </div>
                         )}
@@ -470,7 +566,13 @@ export default function KbliPage() {
                                 : `${dec.kategori_final} ${dec.kbli_final}`}
                             </span>
                             {dec.updated_by_name && (
-                              <div className="text-[10px] text-slate-400">Oleh: {dec.updated_by_name}</div>
+                              <div className="inline-flex items-center gap-1 text-[10px] text-slate-400">
+                                {lockedByOther && <Lock className="h-2.5 w-2.5 text-amber-600" />}
+                                <span>
+                                  Oleh: {dec.updated_by_name}
+                                  {lockedByOther ? " (Terkunci)" : ""}
+                                </span>
+                              </div>
                             )}
                           </div>
                         ) : (
@@ -485,7 +587,7 @@ export default function KbliPage() {
 
                       <td className="px-4 py-3 align-top text-right">
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
-                          {r.rec_kbli && (
+                          {!lockedByOther && r.rec_kbli && (
                             <button
                               type="button"
                               onClick={() => {
@@ -505,7 +607,7 @@ export default function KbliPage() {
                               <Check className="h-3 w-3" /> Terima
                             </button>
                           )}
-                          {canKeep && (
+                          {!lockedByOther && canKeep && (
                             <button
                               type="button"
                               onClick={() =>
@@ -525,7 +627,7 @@ export default function KbliPage() {
                               <Lock className="h-3 w-3" /> Tetap
                             </button>
                           )}
-                          {dec && (
+                          {!lockedByOther && dec && (
                             <button
                               type="button"
                               onClick={() => handleUndoDecision(r)}
@@ -540,7 +642,8 @@ export default function KbliPage() {
                             onClick={() => openDetailModal(r)}
                             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                           >
-                            <Edit3 className="h-3 w-3" /> Detail
+                            {lockedByOther ? <Eye className="h-3 w-3" /> : <Edit3 className="h-3 w-3" />}
+                            {lockedByOther ? "Lihat" : "Detail"}
                           </button>
                         </div>
                       </td>
@@ -552,29 +655,15 @@ export default function KbliPage() {
           </table>
         </div>
 
-        <div className="flex items-center justify-between border-t border-slate-100 px-4 py-3 text-xs text-slate-500">
-          <span>
-            Halaman {safePage} dari {totalPages}
-          </span>
-          <div className="flex gap-1.5">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" /> Sebelumnya
-            </button>
-            <button
-              type="button"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
-            >
-              Berikutnya <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
+        <TablePagination
+          totalItems={total}
+          page={safePage}
+          pageSize={pageSize}
+          pageSizeOptions={[25, 50, 100, 200]}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
+          itemLabel="usaha"
+        />
       </div>
 
       <Modal
@@ -588,8 +677,21 @@ export default function KbliPage() {
         subtitle={`Kode Awal: ${activeRow?.kategori_asal || "?"} ${activeRow?.kbli_asal_raw || "-"}`}
         maxWidth="max-w-3xl"
       >
-        {activeRow && (
+        {activeRow && (() => {
+          const modalLockedOwner =
+            activeRow.decision && isOwnedByOtherActor(activeRow.decision.updated_by_name, currentActor)
+              ? activeRow.decision.updated_by_name
+              : "";
+          return (
           <div className="space-y-5 text-xs">
+            {modalLockedOwner && (
+              <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-amber-900">
+                <Lock className="h-4 w-4 shrink-0 text-amber-700" />
+                <span>
+                  Keputusan baris ini sudah dibuat oleh <b>{modalLockedOwner}</b>. Anda hanya dapat melihat detail tanpa akses mengubah atau membatalkannya.
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:grid-cols-2">
               <div>
                 <div className="text-[11px] font-medium text-slate-400">Kegiatan Utama</div>
@@ -622,21 +724,52 @@ export default function KbliPage() {
                   )}
                 </div>
               )}
+                  {activeRow.alt_kbli && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/60 p-2.5 sm:col-span-2">
+                  <div>
+                    <div className="font-semibold text-blue-900">
+                      Alternatif Sistem Lokal:{" "}
+                      <span className="font-mono">
+                        {activeRow.alt_kategori} {activeRow.alt_kbli}
+                      </span>{" "}
+                      — {activeRow.alt_judul}
+                    </div>
+                    {activeRow.alt_reason && (
+                      <div className="mt-0.5 text-[11px] text-blue-700">{activeRow.alt_reason}</div>
+                    )}
+                  </div>
+                  {!modalLockedOwner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFinalKbli(activeRow.alt_kbli);
+                        if (activeRow.alt_kategori) setFinalKat(activeRow.alt_kategori);
+                        if (!alasan) setAlasan(activeRow.alt_judul || activeRow.alt_reason);
+                      }}
+                      className="shrink-0 rounded-lg bg-blue-600 px-2.5 py-1.5 font-semibold text-white hover:bg-blue-700"
+                    >
+                      Pakai Alternatif Ini
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {activeRow.saran?.length > 0 && (
               <div>
-                <div className="mb-2 font-semibold text-slate-700">Pilihan Saran dari Data (klik untuk pakai)</div>
+                <div className="mb-2 font-semibold text-slate-700">Pilihan Saran dari Data</div>
                 <div className="flex flex-wrap gap-2">
                   {activeRow.saran.map((s) => (
                     <button
                       key={s.rank}
                       type="button"
+                      disabled={Boolean(modalLockedOwner)}
                       onClick={() => {
+                        if (modalLockedOwner) return;
                         setFinalKbli(s.kode);
                         if (s.kategori) setFinalKat(s.kategori);
                       }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-left transition ${
+                      className={`rounded-lg border px-2.5 py-1.5 text-left transition disabled:opacity-75 ${
                         finalKbli === s.kode
                           ? "border-orange-600 bg-orange-600 text-white"
                           : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
@@ -652,6 +785,7 @@ export default function KbliPage() {
               </div>
             )}
 
+            {!modalLockedOwner && (
             <div className="space-y-2.5 rounded-xl border border-slate-200 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-semibold text-slate-700">Cari Kode di Master KBLI 2025</div>
@@ -751,16 +885,18 @@ export default function KbliPage() {
                 )}
               </div>
             </div>
+            )}
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block font-medium text-slate-700">Kategori Final</label>
                 <input
                   type="text"
                   maxLength={1}
+                  disabled={Boolean(modalLockedOwner)}
                   value={finalKat}
                   onChange={(e) => setFinalKat(e.target.value.toUpperCase())}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono uppercase outline-none focus:border-slate-400"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono uppercase outline-none focus:border-slate-400 disabled:bg-slate-50 disabled:text-slate-500"
                 />
               </div>
               <div>
@@ -768,17 +904,19 @@ export default function KbliPage() {
                 <input
                   type="text"
                   maxLength={5}
+                  disabled={Boolean(modalLockedOwner)}
                   value={finalKbli}
                   onChange={(e) => setFinalKbli(e.target.value.trim())}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono outline-none focus:border-slate-400"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono outline-none focus:border-slate-400 disabled:bg-slate-50 disabled:text-slate-500"
                 />
               </div>
               <div>
                 <label className="mb-1 block font-medium text-slate-700">Kode Remark</label>
                 <select
+                  disabled={Boolean(modalLockedOwner)}
                   value={remarkCode}
                   onChange={(e) => setRemarkCode(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 px-2.5 py-2 outline-none"
+                  className="w-full rounded-lg border border-slate-200 px-2.5 py-2 outline-none disabled:bg-slate-50 disabled:text-slate-500"
                 >
                   {Object.entries(remarkMap).map(([code, desc]) => (
                     <option key={code} value={code}>
@@ -793,10 +931,11 @@ export default function KbliPage() {
               <label className="mb-1 block font-medium text-slate-700">Keterangan Singkat</label>
               <input
                 type="text"
+                disabled={Boolean(modalLockedOwner)}
                 value={alasan}
                 onChange={(e) => setAlasan(e.target.value)}
                 placeholder="Alasan perubahan KBLI..."
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 outline-none focus:border-slate-400"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 outline-none focus:border-slate-400 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -805,6 +944,7 @@ export default function KbliPage() {
                 <label className="flex cursor-pointer items-center gap-2 text-slate-700">
                   <input
                     type="checkbox"
+                    disabled={Boolean(modalLockedOwner)}
                     checked={syncKonf}
                     onChange={(e) => setSyncKonf(e.target.checked)}
                   />
@@ -823,7 +963,7 @@ export default function KbliPage() {
               </div>
 
               <div className="flex gap-2">
-                {activeRow.decision && (
+                {activeRow.decision && !modalLockedOwner && (
                   <button
                     type="button"
                     onClick={() => handleUndoDecision(activeRow)}
@@ -837,31 +977,34 @@ export default function KbliPage() {
                   onClick={() => setActiveRow(null)}
                   className="rounded-xl border border-slate-200 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
                 >
-                  Batal
+                  {modalLockedOwner ? "Tutup" : "Batal"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleSaveDecision(
-                      activeRow,
-                      finalKbli,
-                      finalKat,
-                      finalKbli === activeRow.kbli_asal
-                        ? "Sudah Verifikasi (Tetap)"
-                        : "Sudah Verifikasi (Usulan)",
-                      remarkCode,
-                      alasan,
-                      syncKonf
-                    )
-                  }
-                  className="rounded-xl bg-orange-600 px-4 py-2 font-semibold text-white hover:bg-orange-700"
-                >
-                  Simpan Keputusan
-                </button>
+                {!modalLockedOwner && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSaveDecision(
+                        activeRow,
+                        finalKbli,
+                        finalKat,
+                        finalKbli === activeRow.kbli_asal
+                          ? "Sudah Verifikasi (Tetap)"
+                          : "Sudah Verifikasi (Usulan)",
+                        remarkCode,
+                        alasan,
+                        syncKonf
+                      )
+                    }
+                    className="rounded-xl bg-orange-600 px-4 py-2 font-semibold text-white hover:bg-orange-700"
+                  >
+                    Simpan Keputusan
+                  </button>
+                )}
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
       </Modal>
     </div>
   );

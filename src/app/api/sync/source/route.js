@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { apiErrorResponse, requireApiSession } from "@/lib/apiUtils";
+import { apiErrorResponse, requireApiActor } from "@/lib/apiUtils";
 import { parseKbliWorkbook } from "@/lib/engines/kbliEngine";
 import { parseNtbWorkbook, parseEkstrimWorkbook } from "@/lib/engines/ntbEkstrimEngine";
 import { parseKonfirmasiWorkbook } from "@/lib/engines/konfirmasiEngine";
@@ -22,15 +22,15 @@ async function parseBySlot(slot, buf, fileName) {
 }
 
 export async function POST(request) {
-  const auth = await requireApiSession();
-  if (auth.error) return auth.error;
-
   try {
     const formData = await request.formData();
     const slot = String(formData.get("slot") || "").trim();
     const file = formData.get("file");
-    const actorName = formData.get("actor_name");
+    const claimedActor = formData.get("actor_name");
     const fileLastModified = formData.get("file_last_modified");
+
+    const auth = await requireApiActor(claimedActor);
+    if (auth.error) return auth.error;
 
     if (!isValidSlot(slot)) {
       return NextResponse.json({ detail: "Slot file sumber tidak valid." }, { status: 400 });
@@ -51,7 +51,7 @@ export async function POST(request) {
       fileBytes,
       sha256,
       parsed,
-      actorName,
+      actorName: auth.actor,
     });
 
     const lightweightSlots = new Set(["ekstrim", "konfirmasi", "ipas", "dashboard"]);
@@ -64,6 +64,6 @@ export async function POST(request) {
       ...saved,
     });
   } catch (err) {
-    return apiErrorResponse(err, "Gagal mengunggah & memproses file Excel ke Neon.");
+    return apiErrorResponse(err, "Gagal mengunggah & memproses file Excel ke database.");
   }
 }

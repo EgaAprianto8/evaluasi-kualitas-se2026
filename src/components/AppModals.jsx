@@ -1,12 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Download, Upload, FolderSync, RotateCcw, CheckCircle2, AlertCircle } from "lucide-react";
+import { useState } from "react";
+import { CheckCircle2, AlertCircle, UserCheck, UserPlus, Trash2, Check } from "lucide-react";
 import { toast } from "sonner";
 import Modal from "@/components/Modal";
 import Badge from "@/components/Badge";
 import UploadGuideList from "@/components/UploadGuideList";
-import { isFolderPickerSupported } from "@/lib/engines/folderSync";
 import { fmtDraftNilai } from "@/lib/formatters";
 import { useSession } from "@/context/SessionContext";
 
@@ -153,39 +152,60 @@ export function PreviewModal() {
   );
 }
 
-export function CheckpointModal() {
-  const { checkpointOpen, setCheckpointOpen, summary, downloadCheckpoint, uploadCheckpoint, resetSession } =
-    useSession();
-  const [mergeMode, setMergeMode] = useState("merge");
-  const [busy, setBusy] = useState(false);
-  const fileRef = useRef(null);
+export function ActorSelectModal() {
+  const {
+    actorModalOpen,
+    setActorModalOpen,
+    actorName,
+    teamActors,
+    selectTeamActor,
+    addTeamActor,
+    removeTeamActor,
+    logout,
+  } = useSession();
 
-  const handleUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const [newName, setNewName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const canDismiss = Boolean(actorName);
+
+  const handleSelect = async (name) => {
     setBusy(true);
     try {
-      const r = await uploadCheckpoint(file, mergeMode);
-      toast.success(
-        `Checkpoint dimuat (${r.restored_kbli || 0} KBLI, ${r.restored_konfirmasi || 0} konfirmasi).`
-      );
-      setCheckpointOpen(false);
+      const active = await selectTeamActor(name);
+      toast.success(`Masuk sebagai: ${active}`);
     } catch (err) {
-      toast.error(err.message || "Gagal memuat file checkpoint.");
+      toast.error(err.message || "Gagal memilih pemegang akun.");
     } finally {
       setBusy(false);
-      e.target.value = "";
     }
   };
 
-  const handleReset = async () => {
+  const handleAdd = async (e) => {
+    e.preventDefault();
+    const cleaned = newName.replace(/\s+/g, " ").trim();
+    if (cleaned.length < 2) {
+      toast.error("Isi nama pemegang akun minimal 2 huruf.");
+      return;
+    }
     setBusy(true);
     try {
-      await resetSession();
-      toast.success("Sesi pekerjaan di layar dibersihkan.");
-      setCheckpointOpen(false);
+      const saved = await addTeamActor(cleaned);
+      setNewName("");
+      toast.success(`Masuk sebagai pemegang akun: ${saved}`);
     } catch (err) {
-      toast.error(err.message || "Gagal mereset sesi.");
+      toast.error(err.message || "Gagal menambahkan pemegang akun.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (name) => {
+    setBusy(true);
+    try {
+      await removeTeamActor(name);
+      toast.success(`"${name}" dihapus dari daftar tim.`);
+    } catch (err) {
+      toast.error(err.message || "Gagal menghapus pemegang akun.");
     } finally {
       setBusy(false);
     }
@@ -193,75 +213,116 @@ export function CheckpointModal() {
 
   return (
     <Modal
-      open={checkpointOpen}
-      onClose={() => setCheckpointOpen(false)}
-      title="Simpan & Lanjutkan Pekerjaan (Checkpoint)"
-      subtitle="Simpan progres ke file JSON agar bisa dilanjutkan nanti atau digabung antar anggota tim."
+      open={actorModalOpen}
+      dismissible={canDismiss}
+      onClose={() => {
+        if (canDismiss) setActorModalOpen(false);
+      }}
+      title="Pilih Pemegang Akun"
+      subtitle="Pilih nama Anda dari daftar tim atau tambahkan pemegang akun baru untuk melanjutkan."
       maxWidth="max-w-lg"
     >
-      <div className="space-y-5 text-sm">
-        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-          <div className="font-medium text-slate-800">1. Unduh Checkpoint Saat Ini</div>
-          <p className="mt-1 text-xs text-slate-500">
-            Menyimpan hasil review KBLI, konfirmasi, dan permintaan IPAS dari sesi Anda dalam format JSON.
-          </p>
-          <button
-            type="button"
-            onClick={downloadCheckpoint}
-            className="mt-3 inline-flex items-center gap-2 rounded-lg bg-orange-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-orange-700"
-          >
-            <Download className="h-3.5 w-3.5" /> Unduh Checkpoint (.json)
-          </button>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="font-medium text-slate-800">2. Muat File Checkpoint Sebelumnya</div>
-          <div className="mt-2.5 flex flex-col gap-2 text-xs text-slate-600">
-            <label className="flex cursor-pointer items-center gap-2">
-              <input
-                type="radio"
-                name="cpMode"
-                value="merge"
-                checked={mergeMode === "merge"}
-                onChange={() => setMergeMode("merge")}
-              />
-              <span>Gabungkan dengan progres sekarang (lewati yang sudah beres di Excel baru)</span>
-            </label>
-            <label className="flex cursor-pointer items-center gap-2">
-              <input
-                type="radio"
-                name="cpMode"
-                value="replace"
-                checked={mergeMode === "replace"}
-                onChange={() => setMergeMode("replace")}
-              />
-              <span>Ganti seluruh progres sesi dengan isi file checkpoint</span>
-            </label>
+      <div className="space-y-4 text-sm">
+        <div>
+          <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-600">
+            <span>Daftar Pemegang Akun ({teamActors.length})</span>
+            {actorName && <Badge tone="emerald">Aktif: {actorName}</Badge>}
           </div>
-          <input ref={fileRef} type="file" accept=".json" className="hidden" onChange={handleUpload} />
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => fileRef.current?.click()}
-            className="mt-3 inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
-          >
-            <Upload className="h-3.5 w-3.5" /> Pilih File Checkpoint (.json)
-          </button>
+
+          {teamActors.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-4 text-center text-xs text-slate-500">
+              Belum ada pemegang akun tersimpan di database. Tambahkan nama Anda di bawah ini.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {teamActors.map((member) => {
+                const active =
+                  actorName && member.name.toLowerCase() === actorName.trim().toLowerCase();
+                return (
+                  <div
+                    key={member.name}
+                    className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 transition ${
+                      active
+                        ? "border-orange-400 bg-orange-50/80 shadow-xs"
+                        : "border-slate-200 bg-white hover:border-slate-300"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleSelect(member.name)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    >
+                      <UserCheck
+                        className={`h-4 w-4 shrink-0 ${
+                          active ? "text-orange-600" : "text-slate-400"
+                        }`}
+                      />
+                      <span className="truncate text-xs font-semibold text-slate-800">
+                        {member.name}
+                      </span>
+                      {active && <Check className="h-3.5 w-3.5 shrink-0 text-orange-600" />}
+                    </button>
+                    {active && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleDelete(member.name)}
+                        title={`Hapus akun Anda (${member.name}) dari daftar`}
+                        className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {teamActors.length > 0 && (
+            <p className="mt-2 text-[11px] text-slate-400">
+              Catatan: Pemegang akun hanya dapat menghapus atau memodifikasi data milik akunnya sendiri.
+            </p>
+          )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-slate-100 pt-3">
-          <span className="text-xs text-slate-500">
-            Seluruh progres aktif tersinkron langsung ke Database Neon tim.
-          </span>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleReset}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> Kosongkan Sesi
-          </button>
-        </div>
+        <form onSubmit={handleAdd} className="rounded-xl border border-slate-200 bg-slate-50/80 p-4">
+          <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+            <UserPlus className="h-3.5 w-3.5 text-orange-600" />
+            Tambah Pemegang Akun
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Masukan Nama"
+              maxLength={60}
+              className="min-w-[180px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-orange-400"
+            />
+            <button
+              type="submit"
+              disabled={busy || newName.trim().length < 2}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-orange-700 disabled:opacity-50"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              Tambah &amp; Masuk
+            </button>
+          </div>
+        </form>
+
+        {!canDismiss && (
+          <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-[11px] text-slate-500">
+            <span>Akses halaman dibuka setelah memilih pemegang akun.</span>
+            <button
+              type="button"
+              onClick={logout}
+              className="font-medium text-slate-600 underline hover:text-rose-600"
+            >
+              Keluar Akun
+            </button>
+          </div>
+        )}
       </div>
     </Modal>
   );
@@ -275,7 +336,7 @@ export function GuideModal() {
       open={guideOpen}
       onClose={() => setGuideOpen(false)}
       title="Panduan Singkat Penggunaan"
-      subtitle="Daftar file upload & alur kerja pemeriksaan kualitas data Sensus Ekonomi 2026."
+      subtitle="Daftar file sumber & alur kerja tim pemeriksaan kualitas data Sensus Ekonomi 2026."
       maxWidth="max-w-2xl"
     >
       <div className="space-y-4 text-sm text-slate-700">
@@ -288,21 +349,27 @@ export function GuideModal() {
 
         <div className="space-y-2">
           <div className="rounded-xl border border-slate-200 p-3">
-            <div className="font-semibold text-slate-900">1. Cek KBLI</div>
+            <div className="font-semibold text-slate-900">1. Pilih Pemegang Akun &amp; Cek Update File</div>
             <p className="mt-0.5 text-xs text-slate-600">
-              Cocokkan kode KBLI dengan kegiatan &amp; produk usaha. Terima saran atau cari kode KBLI 2025 yang tepat (default remark <span className="font-mono font-semibold">#DC_01</span>).
+              Pilih atau tambahkan nama Anda pada menu Pemegang Akun. Periksa status pembaruan file di Beranda — bila ada rilis terbaru di portal SE2026, klik <b>Perbarui File</b> pada baris terkait.
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 p-3">
-            <div className="font-semibold text-slate-900">2. Nilai Minus (Rekap KBLI) &amp; Data Per Usaha (Ekstrim / IPAS)</div>
+            <div className="font-semibold text-slate-900">2. Cek KBLI</div>
             <p className="mt-0.5 text-xs text-slate-600">
-              Cek KBLI dengan total NTB minus untuk dimintakan daftar usahanya ke Provinsi lewat Permintaan IPAS, lalu periksa dan beri saran angka perbaikan per individu usaha pada file Data Ekstrim atau balasan IPAS (default remark <span className="font-mono font-semibold">#DC_04</span>).
+              Cocokkan kode KBLI dengan kegiatan &amp; produk usaha. Centang baris yang tepat atau ubah satu per satu (default remark <span className="font-mono font-semibold">#DC_01</span>).
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 p-3">
-            <div className="font-semibold text-slate-900">3. Permintaan Data (IPAS) &amp; Export</div>
+            <div className="font-semibold text-slate-900">3. Nilai Minus (Rekap KBLI) &amp; Data Per Usaha (Ekstrim / IPAS)</div>
             <p className="mt-0.5 text-xs text-slate-600">
-              Setiap keputusan tersimpan otomatis di Database Neon dan langsung siap diunduh menjadi file Excel resmi per sheet sektor.
+              Cek KBLI dengan total NTB minus untuk dimintakan daftar usahanya ke Provinsi lewat Permintaan IPAS, lalu periksa saran angka perbaikan per individu usaha pada file Data Ekstrim atau balasan IPAS (default remark <span className="font-mono font-semibold">#DC_04</span>).
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200 p-3">
+            <div className="font-semibold text-slate-900">4. Permintaan Data (IPAS) &amp; Export</div>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Setiap keputusan tersimpan otomatis ke database tim dan langsung siap diunduh menjadi file Excel resmi per sheet sektor.
             </p>
           </div>
         </div>
@@ -317,76 +384,6 @@ export function GuideModal() {
             <li><span className="font-mono font-semibold text-slate-900">#DC_04</span> — Informasi lain di luar kriteria di atas</li>
           </ul>
         </div>
-      </div>
-    </Modal>
-  );
-}
-
-export function UploadFilesModal() {
-  const {
-    uploadModalOpen,
-    setUploadModalOpen,
-    summary,
-    syncFromOneDriveFolder,
-    loadMultipleFilesAuto,
-    loadSingleSlotFile,
-  } = useSession();
-  const [canPickFolder, setCanPickFolder] = useState(false);
-
-  useEffect(() => {
-    setCanPickFolder(isFolderPickerSupported());
-  }, []);
-
-  const inputEntries = Object.values(summary?.inputs || {});
-  const loadedCount = inputEntries.filter((x) => x.exists).length;
-  const totalSlots = inputEntries.length || 6;
-
-  return (
-    <Modal
-      open={uploadModalOpen}
-      onClose={() => setUploadModalOpen(false)}
-      title={`Kelola & Upload File Excel (${loadedCount}/${totalSlots} Dimuat)`}
-      subtitle="Unggah file SE2026 secara bertahap — Anda tetap dapat menambah file yang belum diisi kapan saja."
-      maxWidth="max-w-3xl"
-    >
-      <div className="space-y-4 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-orange-200 bg-orange-50/60 p-3.5">
-          <div className="text-slate-700">
-            <span className="font-semibold text-slate-900">
-              {loadedCount === totalSlots
-                ? "Semua 6 file Excel sudah dimuat."
-                : `${totalSlots - loadedCount} file belum diunggah.`}
-            </span>{" "}
-            Pilih beberapa file sekaligus atau unggah satu per satu pada daftar di bawah.
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {canPickFolder && (
-              <button
-                type="button"
-                onClick={syncFromOneDriveFolder}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <FolderSync className="h-3.5 w-3.5 text-orange-600" /> Pindai Folder
-              </button>
-            )}
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
-              <Upload className="h-3.5 w-3.5" /> Pilih Banyak File (.xlsx)
-              <input
-                type="file"
-                multiple
-                accept=".xlsx"
-                className="hidden"
-                onChange={(e) => {
-                  const files = e.target.files ? Array.from(e.target.files) : [];
-                  e.target.value = "";
-                  if (files.length > 0) loadMultipleFilesAuto(files);
-                }}
-              />
-            </label>
-          </div>
-        </div>
-
-        <UploadGuideList inputsStatus={summary?.inputs} onUploadSlot={loadSingleSlotFile} />
       </div>
     </Modal>
   );

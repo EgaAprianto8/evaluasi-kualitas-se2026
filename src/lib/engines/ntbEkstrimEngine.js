@@ -19,6 +19,52 @@ function roundTo50k(val) {
   return num <= 0 ? 0 : Math.round(num / 50000) * 50000;
 }
 
+function suggestRealisticWorkers({ tkLaki = 0, tkPr = 0, totalTk = 0, skalaUsaha = "", upah = 0 }) {
+  const isMikro = String(skalaUsaha || "").toLowerCase() === "mikro";
+  const rawTotal = Math.max(0, Math.trunc(parseNum(totalTk || tkLaki + tkPr)));
+  const rawLaki = Math.max(0, Math.trunc(parseNum(tkLaki)));
+  const rawPr = Math.max(0, Math.trunc(parseNum(tkPr)));
+  const isExtreme = rawTotal >= 10000 || (isMikro && rawTotal >= 100);
+
+  if (!isExtreme) {
+    return {
+      changed: false,
+      tk_laki: rawLaki,
+      tk_pr: rawPr,
+      total_tk_jk: rawTotal,
+    };
+  }
+
+  // Strip trailing accidental zeroes (e.g. 4.000.000 -> 4) or estimate modest count from wages/scale
+  const stripTrailingZeros = (n) => {
+    let cur = Math.trunc(Math.abs(Number(n || 0)));
+    if (cur <= 0) return 0;
+    while (cur >= 10 && cur % 10 === 0) cur = Math.trunc(cur / 10);
+    return cur;
+  };
+
+  let sugLaki = rawLaki >= 100 ? stripTrailingZeros(rawLaki) : rawLaki;
+  let sugPr = rawPr >= 100 ? stripTrailingZeros(rawPr) : rawPr;
+  if (isMikro && sugLaki > 15) sugLaki = Math.max(1, Math.min(9, Number(String(rawLaki)[0]) || 1));
+  if (isMikro && sugPr > 15) sugPr = Math.max(0, Math.min(9, Number(String(rawPr)[0]) || 0));
+
+  let sugTotal = sugLaki + sugPr;
+  if (sugTotal <= 0 || sugTotal >= 10000 || (isMikro && sugTotal >= 100)) {
+    const stripped = stripTrailingZeros(rawTotal);
+    const estFromWage = upah > 0 ? Math.max(1, Math.min(25, Math.round(upah / 24000000))) : 1;
+    sugTotal = stripped >= 1 && stripped <= (isMikro ? 15 : 200) ? stripped : estFromWage;
+    sugLaki = rawPr > 0 && rawLaki === 0 ? 0 : sugTotal;
+    sugPr = sugTotal - sugLaki;
+  }
+
+  return {
+    changed: true,
+    tk_laki: Math.max(0, Math.trunc(sugLaki)),
+    tk_pr: Math.max(0, Math.trunc(sugPr)),
+    total_tk_jk: Math.max(1, Math.trunc(sugTotal)),
+  };
+}
+
 export async function parseNtbWorkbook(arrayBuffer) {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(arrayBuffer);
@@ -107,6 +153,7 @@ export async function parseNtbWorkbook(arrayBuffer) {
       ? simulateHealthyFix({
           kategori: kat,
           kbli_akhir: kbli,
+          is_macro_tabulasi: true,
           total_tk_jk: totTk,
           pendapatan_utama_tahun: pendUtama,
           pendapatan_lain_tahun: pendLain,
@@ -156,17 +203,69 @@ export async function parseNtbWorkbook(arrayBuffer) {
   return { summary, items };
 }
 
+function classifyEntityScope(rec = {}) {
+  const kat = normalizeCategory(rec.kategori) || "G";
+  const kbli = normalizeKbli(rec.kbli_akhir);
+  const isMbg = kbli === "56290";
+  const isSpecial = SPECIAL_NTB_CATEGORIES.has(kat) || (kat === "C" && kbli.startsWith("16"));
+
+  const skalaLower = String(rec.skala_usaha || "").toLowerCase();
+  const badanUsaha = String(rec.badan_usaha_value || "").trim().toLowerCase();
+  const namaPad = ` ${String(rec.nama_usaha || "").toLowerCase()} `;
+  const ubUmkm = String(rec.ub_umkm || detectUbUmkm(rec.code_identity, rec.skala_usaha, rec.sumber_data) || "").toUpperCase();
+
+  const isCommercialName =
+    /\b(warung|toko|kios|kedai|kantin|bakso|sate|gorengan|penjual|pedagang|bengkel|pangkas|jahit|laundry|salon|cell|pulsa|agen|fotocopy|mebel|sawmill|penginapan)\b/i.test(
+      namaPad
+    );
+  const isGovernmentOrNonProfit =
+    badanUsaha === "02" ||
+    badanUsaha === "2" ||
+    badanUsaha === "04" ||
+    badanUsaha === "4" ||
+    badanUsaha === "12" ||
+    (!isCommercialName &&
+      /\b(rsud|rumah\s+sakit|puskesmas|sdn|smpn|sman|smkn|sekolah\s+negeri|kantor\s+desa|kelurahan|yayasan|madrasah|diniyah|pesantren|dkm|masjid|paud|panti|nirlaba)\b/i.test(
+        namaPad
+      ));
+  const isPtCorporation =
+    badanUsaha === "1" ||
+    badanUsaha === "01" ||
+    badanUsaha === "01a" ||
+    /(?:^|[\s,])pt\.?(?:[\s,]|$)|\btbk\b|\bpersero\b|\bbumd\b|\bbumn\b/i.test(namaPad);
+  const isLargeOrCorporate =
+    Boolean(rec.is_macro_tabulasi) ||
+    /\b(besar|menengah)\b/i.test(skalaLower) ||
+    (ubUmkm === "UB" && !/\b(mikro|umk)\b/i.test(skalaLower)) ||
+    isPtCorporation ||
+    isGovernmentOrNonProfit;
+
+  return {
+    kat,
+    kbli,
+    isMbg,
+    isSpecial,
+    isGovernmentOrNonProfit,
+    isLargeOrCorporate,
+  };
+}
+
 function cleanSimValue(rawVal) {
   if (isSpam9(rawVal)) return 0;
   return parseNum(rawVal);
 }
 
-function rebalanceAssets(finalOut, curAset, isSpecial) {
-  if (isSpecial) return Math.round(curAset);
+function rebalanceAssets(finalOut, curAset, skipAssetRule) {
+  const cleanAset = Math.max(0, Math.round(Number(curAset || 0)));
+  if (skipAssetRule) return cleanAset;
   const safeOut = Math.max(50000, finalOut);
-  const existingRatio = curAset > 0 ? safeOut / curAset : 0;
-  if (curAset > 0 && existingRatio >= 0.2 && existingRatio <= 0.4) {
-    return Math.round(curAset);
+  const existingRatio = cleanAset > 0 ? safeOut / cleanAset : 0;
+  if (cleanAset > 0 && existingRatio >= 0.2 && existingRatio <= 0.4) {
+    return cleanAset;
+  }
+  // Cegah penggelembungan aset tidak masuk akal (>10x lipat dari aset terlapor yang sudah positif)
+  if (cleanAset > 0 && existingRatio > 3.5) {
+    return cleanAset;
   }
   let targetAset = roundTo50k(safeOut / 0.3);
   if (targetAset <= 0) targetAset = Math.round(safeOut / 0.3);
@@ -185,10 +284,13 @@ function rebalanceAssets(finalOut, curAset, isSpecial) {
 }
 
 export function auditBusinessMetrics(rec) {
-  const kat = normalizeCategory(rec.kategori) || "G";
-  const kbli = normalizeKbli(rec.kbli_akhir);
-  const isMbg = kbli === "56290";
-  const tk = Number(rec.total_tk_jk || 0);
+  const { kat, kbli, isMbg, isSpecial, isLargeOrCorporate } = classifyEntityScope(rec);
+  const hasExplicitTk =
+    (rec.total_tk_jk !== undefined && rec.total_tk_jk !== null && rec.total_tk_jk !== "") ||
+    (rec.tk_laki !== undefined && rec.tk_laki !== null && rec.tk_laki !== "") ||
+    (rec.tk_pr !== undefined && rec.tk_pr !== null && rec.tk_pr !== "");
+  const tk = Number(rec.total_tk_jk ?? Number(rec.tk_laki || 0) + Number(rec.tk_pr || 0));
+  const explicitZeroWorkers = hasExplicitTk && tk === 0;
   const upah = parseNum(rec.biaya_upah_tahun);
   const prod = parseNum(rec.biaya_produksi_tahun);
   const beli = parseNum(rec.biaya_pembelian_tahun);
@@ -206,10 +308,11 @@ export function auditBusinessMetrics(rec) {
   const outputVal = calc.output_val;
   const ntbVal = calc.ntb_val;
   const ref = NTB_RATIO_RANGES[kat] || NTB_RATIO_RANGES.G;
-  const isSpecial = SPECIAL_NTB_CATEGORIES.has(kat) || (kat === "C" && kbli.startsWith("16"));
+  const skipMikroRatio = isSpecial || isMbg || isLargeOrCorporate;
 
   const ratioNtb = outputVal > 0 ? ntbVal / outputVal : -1;
   const ratioAset = totAset > 0 ? outputVal / totAset : 0;
+  const skipAssetRatio = skipMikroRatio || (totAset > 0 && ratioAset > 3.5);
   const ratioUpah = ntbVal > 0 ? upah / ntbVal : 0;
   const ratioCogs = kat === "G" && pendUtama > 0 ? beli / pendUtama : 0;
   const ratioMbg = totPeng > 0 ? totPend / totPeng : 0;
@@ -239,10 +342,12 @@ export function auditBusinessMetrics(rec) {
     if (!isSpecial && outputVal > 0 && (ratioNtb < ref.min - 0.05 || ratioNtb > ref.max + 0.05)) {
       issues.push("Proporsi nilai tambah berada di luar kebiasaan sektor");
     }
-    if (!isSpecial && totAset > 0 && (ratioAset < 0.2 || ratioAset > 0.4)) {
+    if (!skipAssetRatio && totAset > 0 && (ratioAset < 0.2 || ratioAset > 0.4)) {
       issues.push("Proporsi nilai aset perlu disesuaikan dengan omzet");
     }
-    if (!isSpecial && ntbVal > 0 && upah > 0 && (ratioUpah < 0.4 || ratioUpah > 0.6)) {
+    if (explicitZeroWorkers && upah > 0) {
+      issues.push("Biaya upah terisi padahal jumlah pekerja bernilai 0");
+    } else if (!skipMikroRatio && ntbVal > 0 && upah > 0 && (ratioUpah < 0.4 || ratioUpah > 0.6)) {
       issues.push("Proporsi biaya upah berada di luar kewajaran");
     }
   }
@@ -265,14 +370,21 @@ export function auditBusinessMetrics(rec) {
     ref_label: ref.label,
     is_special: isSpecial,
     is_mbg: isMbg,
+    is_large_corporate: isLargeOrCorporate,
+    skip_mikro_ratio: skipMikroRatio,
+    skip_asset_ratio: skipAssetRatio,
     issues,
   };
 }
 
 export function simulateHealthyFix(payload) {
-  const kat = normalizeCategory(payload.kategori) || "G";
-  const kbli = normalizeKbli(payload.kbli_akhir);
-  const isMbg = kbli === "56290";
+  const { kat, kbli, isMbg, isSpecial, isLargeOrCorporate } = classifyEntityScope(payload);
+  const skipMikroRatio = isSpecial || isMbg || isLargeOrCorporate;
+  const hasExplicitTk =
+    (payload.total_tk_jk !== undefined && payload.total_tk_jk !== null && payload.total_tk_jk !== "") ||
+    (payload.total_tk !== undefined && payload.total_tk !== null && payload.total_tk !== "") ||
+    (payload.tk_laki !== undefined && payload.tk_laki !== null && payload.tk_laki !== "") ||
+    (payload.tk_pr !== undefined && payload.tk_pr !== null && payload.tk_pr !== "");
   const hasSpam9 = [
     payload.pendapatan_utama_tahun,
     payload.pendapatan_lain_tahun,
@@ -292,10 +404,24 @@ export function simulateHealthyFix(payload) {
   let ops = cleanSimValue(payload.biaya_operasional_tahun);
   let nonOps = cleanSimValue(payload.biaya_non_operasional_tahun);
   let totAset = cleanSimValue(payload.total_aset_tahun);
-  const rawTk = parseNum(payload.total_tk_jk || payload.total_tk || 1);
-  const workers = Math.max(1, Math.min(rawTk > 0 && rawTk < 500 ? rawTk : 1, 50));
+  const tkSug = suggestRealisticWorkers({
+    tkLaki: payload.tk_laki,
+    tkPr: payload.tk_pr,
+    totalTk: payload.total_tk_jk ?? payload.total_tk,
+    skalaUsaha: payload.skala_usaha,
+    upah,
+  });
+  const explicitZeroWorkers = hasExplicitTk && tkSug.total_tk_jk === 0;
+  const workers = Math.max(1, Math.min(tkSug.total_tk_jk > 0 ? tkSug.total_tk_jk : 1, 50));
 
   const notes = [];
+  if (tkSug.changed) {
+    notes.push(
+      `Jumlah pekerja tidak wajar (${new Intl.NumberFormat("id-ID").format(
+        Math.trunc(parseNum(payload.total_tk_jk ?? payload.total_tk ?? 0))
+      )} orang) disarankan menjadi ${new Intl.NumberFormat("id-ID").format(tkSug.total_tk_jk)} orang.`
+    );
+  }
   if (hasSpam9) {
     notes.push("Nilai tidak valid (angka 9 berulang) dibersihkan ke 0 sebelum penghitungan.");
   }
@@ -318,10 +444,9 @@ export function simulateHealthyFix(payload) {
     }
   } else {
     const ref = NTB_RATIO_RANGES[kat] || NTB_RATIO_RANGES.G;
-    const isSpecial = SPECIAL_NTB_CATEGORIES.has(kat) || (kat === "C" && kbli.startsWith("16"));
     const targetRatioNTB = (ref.min + ref.max) / 2;
-    const effectiveMin = ref.min === ref.max ? Math.max(0, ref.min - 0.02) : ref.min;
-    const effectiveMax = ref.min === ref.max ? Math.min(1, ref.max + 0.02) : ref.max;
+    const effectiveMin = Math.max(0, ref.min - (ref.min === ref.max ? 0.05 : 0.01));
+    const effectiveMax = Math.min(1, ref.max + (ref.min === ref.max ? 0.05 : 0.01));
 
     // Tahap 1: Swap Pendapatan Utama vs Pendapatan Lainnya
     if ((omzet === 0 && pendLain > 0) || (omzet > 0 && pendLain > 0 && omzet < pendLain)) {
@@ -352,6 +477,12 @@ export function simulateHealthyFix(payload) {
       notes.push("Pos Biaya Operasional dan Non-Operasional ditukar agar biaya operasional lebih besar.");
     }
 
+    // Aturan Pekerja = 0 => Upah wajib = 0 (Tahap 4 FASIH Ratio)
+    if (explicitZeroWorkers && upah > 0) {
+      upah = 0;
+      notes.push("Upah dan gaji disesuaikan menjadi Rp 0 karena jumlah pekerja bernilai 0.");
+    }
+
     // Snapshot awal untuk aturan kategori khusus (N, S, L, T, J, H, C16*)
     const initOut = kat === "G" ? Math.max(0, omzet - beli) : Math.max(0, omzet);
     const initNtb = initOut - (prod + ops);
@@ -366,11 +497,11 @@ export function simulateHealthyFix(payload) {
       notes.push("Biaya pembelian barang dagangan disesuaikan ke porsi wajar (COGS 55%–90%).");
     }
 
-    // Pre-estimasi upah proporsional sebelum uji defisit Cabang 1/2 (sesuai FASIH Ratio v4.7)
+    // Pre-estimasi upah proporsional (hanya untuk unit Mikro/UMK non-khusus)
     const estOutPre = kat === "G" ? Math.max(1000000, omzet - beli) : Math.max(1000000, omzet);
     const estNtbPre = estOutPre * targetRatioNTB;
     const evalUpah =
-      !isSpecial && upah > 0 && upah > 0.65 * estNtbPre ? roundTo50k(estNtbPre * 0.5) : upah;
+      !skipMikroRatio && upah > 0 && upah > 0.65 * estNtbPre ? roundTo50k(estNtbPre * 0.5) : upah;
 
     let biayaAntara = prod + ops;
     let totPengEval = evalUpah + prod + beli + ops + nonOps;
@@ -513,17 +644,18 @@ export function simulateHealthyFix(payload) {
       notes.push("Omzet dan biaya disesuaikan proporsional untuk menjaga surplus laba bersih.");
     }
 
-    // Tahap 3: Output / Total Aset (20% - 40%)
+    // Tahap 3: Output / Total Aset (20% - 40%) khusus Mikro/UMK non-khusus dan tanpa penggelembungan ekstrim
     const finalOut = kat === "G" ? Math.max(50000, omzet - beli) : Math.max(50000, omzet);
     const prevAset = totAset;
-    totAset = rebalanceAssets(finalOut, totAset, preserveSpecial);
+    const skipAssetRule = preserveSpecial || isLargeOrCorporate;
+    totAset = rebalanceAssets(finalOut, totAset, skipAssetRule);
     if (totAset !== prevAset) {
       notes.push("Perkiraan total aset disesuaikan mengikuti rasio Output/Aset (20%–40%).");
     }
 
-    // Tahap 4: Upah / NTB (40% - 60%) bila ada pekerja dibayar (upah > 0)
+    // Tahap 4: Upah / NTB (40% - 60%) khusus unit Mikro/UMK dengan pekerja dibayar
     const finalNtb = Math.max(50000, finalOut - (prod + ops));
-    if (!preserveSpecial && upah > 0 && (upah / finalNtb < 0.4 || upah / finalNtb > 0.6)) {
+    if (!skipMikroRatio && !explicitZeroWorkers && upah > 0 && (upah / finalNtb < 0.4 || upah / finalNtb > 0.6)) {
       let targetUpah = roundTo50k(finalNtb * 0.5);
       if (targetUpah <= 0 || targetUpah / finalNtb < 0.4 || targetUpah / finalNtb > 0.6) {
         targetUpah = Math.round(finalNtb * 0.5);
@@ -534,7 +666,6 @@ export function simulateHealthyFix(payload) {
         if (maxAllowedUpah >= finalNtb * 0.4) {
           upah = roundTo50k(maxAllowedUpah);
         } else {
-          // Besarkan skala usaha secara proporsional bila non-operasional besar agar seluruh rasio tetap valid
           upah = targetUpah;
           const denom = Math.max(0.1, targetRatioNTB * (kat === "G" ? 0.3 : 1));
           omzet = roundTo50k(Math.max(omzet, (upah + nonOps - pendLain + 250000) / denom));
@@ -545,7 +676,7 @@ export function simulateHealthyFix(payload) {
           prod = Math.max(0, adjAntara - ops);
           const adjNtb = Math.max(50000, adjOut - (prod + ops));
           upah = roundTo50k(adjNtb * 0.5);
-          totAset = rebalanceAssets(adjOut, 0, false);
+          totAset = rebalanceAssets(adjOut, totAset, skipAssetRule);
         }
       } else {
         upah = targetUpah;
@@ -559,7 +690,7 @@ export function simulateHealthyFix(payload) {
     if (!preserveSpecial && endOut > 0 && (endNtb / endOut < ref.min - 0.04 || endNtb / endOut > ref.max + 0.04)) {
       const exactAntara = Math.round(endOut * (1 - targetRatioNTB));
       prod = Math.max(0, exactAntara - ops);
-      totAset = rebalanceAssets(endOut, totAset, false);
+      totAset = rebalanceAssets(endOut, totAset, skipAssetRule);
     }
     void preCheckOut;
   }
@@ -570,6 +701,18 @@ export function simulateHealthyFix(payload) {
   const simulated = {
     kategori: kat,
     kbli_akhir: kbli,
+    skala_usaha: payload.skala_usaha || "",
+    ub_umkm: payload.ub_umkm || "",
+    badan_usaha_value: payload.badan_usaha_value || "",
+    nama_usaha: payload.nama_usaha || "",
+    is_macro_tabulasi: Boolean(payload.is_macro_tabulasi),
+    ...(hasExplicitTk || tkSug.changed
+      ? {
+          tk_laki: tkSug.tk_laki,
+          tk_pr: tkSug.tk_pr,
+          total_tk_jk: tkSug.total_tk_jk,
+        }
+      : {}),
     pendapatan_utama_tahun: Math.round(omzet),
     pendapatan_lain_tahun: Math.round(pendLain),
     total_pendapatan_tahun: Math.round(totPend),
@@ -588,17 +731,21 @@ export function simulateHealthyFix(payload) {
 
 export function getChangedSuggestionVars(orig = {}, sim = {}) {
   const mapping = [
+    ["tk_laki", "tk_laki"],
+    ["tk_pr", "tk_pr"],
+    ["tk_total", "total_tk_jk"],
     ["pendapatan_utama", "pendapatan_utama_tahun"],
+    ["pendapatan_lain", "pendapatan_lain_tahun"],
     ["biaya_pembelian", "biaya_pembelian_tahun"],
     ["biaya_produksi", "biaya_produksi_tahun"],
-    ["biaya_operasional", "biaya_operasional_tahun"],
+    ["operasional", "biaya_operasional_tahun"],
+    ["non_operasional", "biaya_non_operasional_tahun"],
     ["upah", "biaya_upah_tahun"],
     ["total_aset", "total_aset_tahun"],
   ];
-  const changed = mapping
+  return mapping
     .filter(([, field]) => Math.round(Number(orig[field] || 0)) !== Math.round(Number(sim[field] || 0)))
     .map(([vk]) => vk);
-  return changed.length > 0 ? changed : ["pendapatan_utama"];
 }
 
 export async function parseEkstrimWorkbook(arrayBuffer, satkerFilter = SATKER_CODE) {
@@ -653,6 +800,10 @@ export async function parseEkstrimWorkbook(arrayBuffer, satkerFilter = SATKER_CO
       assignment_id: aid,
       index1: idx1,
       code_identity: cid,
+      kecamatan: String(getCol("kecamatan") ?? getCol("nm_kec") ?? getCol("nmkec") ?? "").trim(),
+      desa: String(getCol("desa") ?? getCol("kelurahan") ?? getCol("nmdesa") ?? "").trim(),
+      sls: String(getCol("sls") ?? getCol("nmsls") ?? "").trim(),
+      sub_sls: String(getCol("sub_sls") ?? "").trim(),
       nama_usaha: String(getCol("nama_usaha") ?? "").trim(),
       level_2_full_code: lvl2 || satkerFilter,
       kategori: kat,
@@ -660,6 +811,7 @@ export async function parseEkstrimWorkbook(arrayBuffer, satkerFilter = SATKER_CO
       judul_kbli: mItem ? mItem.judul : "",
       sumber_data: sumber,
       skala_usaha: skala,
+      badan_usaha_value: String(getCol("badan_usaha_value") ?? "").trim(),
       ub_umkm: detectUbUmkm(cid, skala, sumber),
       tk_laki: Math.trunc(parseNum(getCol("tk_laki"))),
       tk_pr: Math.trunc(parseNum(getCol("tk_pr"))),

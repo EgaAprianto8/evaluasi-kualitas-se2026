@@ -18,7 +18,8 @@ function parseRule13bAllowed(ketError) {
   return [];
 }
 
-const GENAI_RANK_PRIORS = [260, 140, 95, 65, 45];
+const GENAI_RANK_PRIORS = [1400, 480, 320, 220, 150];
+export const KBLI_ENGINE_VERSION = 3;
 
 export async function parseKbliWorkbook(arrayBuffer) {
   const wb = new ExcelJS.Workbook();
@@ -27,6 +28,7 @@ export async function parseKbliWorkbook(arrayBuffer) {
 
   const records = [];
   const summary = {
+    engine_version: KBLI_ENGINE_VERSION,
     total: 0,
     layer_1: 0,
     layer_3: 0,
@@ -82,14 +84,19 @@ export async function parseKbliWorkbook(arrayBuffer) {
     const isInvalidAsal = !kbliAsal || kbliAsal === "99999" || !asalMaster;
     const allowedCats = parseRule13bAllowed(ketError);
     const combinedText = `${namaUsaha} ${namaKomersial} ${kegiatan} ${produk}`;
-    const rawKwHint = getKeywordHint(combinedText, allowedCats);
-    const keepIslamicEduAsal =
-      (rawKwHint?.kode === "85542" || rawKwHint?.kode === "85102") &&
-      allowedCats.length === 0 &&
-      new Set(["85103", "85203", "85313", "85317", "85541", "85542", "85549"]).has(kbliAsal) &&
-      !/\bRA\b/i.test(`${namaUsaha} ${namaKomersial}`);
-    const kwHint = keepIslamicEduAsal ? null : rawKwHint;
+    const rawKwHint = getKeywordHint(combinedText, allowedCats, { nama: `${namaUsaha} ${namaKomersial}`, kegiatan, produk });
     const s1 = saranList[0] || null;
+    const islamicKeepSet = new Set(["85103", "85203", "85313", "85317", "85323", "85541", "85542", "85549"]);
+    const hasExplicitMadrasahCue =
+      /\b(MADRASAH|PESANTREN|PONDOK)\b/i.test(combinedText) &&
+      new Set(["85103", "85203", "85313", "85317", "85323", "85541", "85542"]).has(kbliAsal) &&
+      (s1?.kode === "85549" || s1?.kode === "85599");
+    const keepIslamicEduAsal =
+      (allowedCats.length === 0 || allowedCats.includes(katAsal)) &&
+      !/\bRA\b/i.test(`${namaUsaha} ${namaKomersial}`) &&
+      (hasExplicitMadrasahCue ||
+        ((rawKwHint?.kode === "85542" || rawKwHint?.kode === "85102") && islamicKeepSet.has(kbliAsal)));
+    const kwHint = keepIslamicEduAsal ? null : rawKwHint;
 
     let recTier = "NEEDS_REVIEW";
     let recKbli = "";
@@ -112,8 +119,8 @@ export async function parseKbliWorkbook(arrayBuffer) {
       recKat = kwHint.kategori;
       recReason =
         kwHint.kode === kbliAsal
-          ? `Kode awal ${kbliAsal} sudah sesuai (${kwHint.reason}).`
-          : `Cocok kata kunci usaha (${kwHint.reason}).`;
+          ? `Kode awal ${kbliAsal} sesuai pola kegiatan (${kwHint.reason}).`
+          : `Cocok uraian kegiatan usaha (${kwHint.reason}).`;
     } else {
       const rankPriors = new Map();
       const extraBonuses = new Map();
@@ -130,11 +137,11 @@ export async function parseKbliWorkbook(arrayBuffer) {
       const canConsiderAsal = !isInvalidAsal && !isCatchAllAsal && (allowedCats.length === 0 || allowedCats.includes(katAsal));
       if (canConsiderAsal) {
         extraCodes.push(kbliAsal);
-        extraBonuses.set(kbliAsal, 275);
+        extraBonuses.set(kbliAsal, 620);
       }
 
       const fieldInput = { nama: `${namaUsaha} ${namaKomersial}`, kegiatan, produk };
-      // Stage 2: Score Provinsi Top-5 + valid KBLI Awal across Judul/Nama, Kegiatan & Rincian/Produk
+      // Stage 2: Score Provinsi Top-5 GenAI candidates (Rank #1 strongly prioritized) + valid KBLI Awal
       const saranHits = searchMasterKbliMulti(fieldInput, {
         allowedCats,
         extraCodes,
@@ -146,11 +153,11 @@ export async function parseKbliWorkbook(arrayBuffer) {
       let best = saranHits[0] || null;
       let fromExternalMaster = false;
 
-      // Stage 3: Full Master KBLI 2025 fallback only when needed & backed by strong multi-field evidence
+      // Stage 3: Full Master KBLI 2025 fallback ONLY when NO valid GenAI / asal candidate matched
+      // (prevents out-of-context words from overriding valid GenAI Rank #1 recommendations)
       const genAiVerifiedAsalForConflict =
         allowedCats.length > 0 && saranHits.length === 0 && (flagGenai === "SESUAI" || (s1 && s1.kode === kbliAsal));
-      const weakBest = !best || (best.kegHits === 0 && best.namaHits === 0);
-      if (weakBest && !genAiVerifiedAsalForConflict) {
+      if (!best && !genAiVerifiedAsalForConflict) {
         const masterHits = searchMasterKbliMulti(fieldInput, {
           allowedCats,
           extraCodes,
@@ -162,19 +169,10 @@ export async function parseKbliWorkbook(arrayBuffer) {
         const masterBest = masterHits[0] || null;
         const strongExternal =
           masterBest &&
-          ((masterBest.fieldsCovered >= 2 && masterBest.kegHits >= 1 && masterBest.prodHits >= 1 && masterBest.score >= 420) ||
-            (masterBest.kegHits >= 1 && masterBest.totalTopicHits >= 2 && masterBest.score >= 450));
+          ((masterBest.fieldsCovered >= 2 && masterBest.kegHits >= 1 && masterBest.prodHits >= 1 && masterBest.score >= 380) ||
+            (masterBest.kegHits >= 1 && masterBest.totalTopicHits >= 2 && masterBest.score >= 420));
 
-        if (!best && strongExternal) {
-          best = masterBest;
-          fromExternalMaster = true;
-        } else if (
-          masterBest &&
-          best &&
-          masterBest.kode !== best.kode &&
-          masterBest.score > best.score + 120 &&
-          strongExternal
-        ) {
+        if (strongExternal) {
           best = masterBest;
           fromExternalMaster = true;
         }
@@ -183,24 +181,35 @@ export async function parseKbliWorkbook(arrayBuffer) {
       if (best) {
         recKbli = best.kode;
         recKat = best.kategori;
-        const strongMatch = best.fieldsCovered >= 2 && best.kegHits >= 1 && best.score >= 420;
+        const matchedGenAi = saranList.find((s) => s.kode === best.kode);
+        const genAiRank = matchedGenAi?.rank || 0;
+        const strongMatch = (best.fieldsCovered >= 2 && best.kegHits >= 1 && best.score >= 420) || genAiRank === 1;
 
         if (isInvalidAsal) {
           recTier = "INVALID_ASAL";
         } else if (best.kode === kbliAsal) {
           recTier = "AUTO_KEEP";
         } else if (allowedCats.length > 0 && allowedCats.includes(best.kategori)) {
-          recTier = strongMatch && !fromExternalMaster ? "HIGH_SUGGEST" : "SUGGEST_13B";
-        } else if (allowedCats.length === 0 && (strongMatch || (best.totalTopicHits >= 2 && best.score >= 380))) {
+          recTier = genAiRank === 1 || (strongMatch && !fromExternalMaster) ? "HIGH_SUGGEST" : "SUGGEST_13B";
+        } else if (allowedCats.length === 0 && (genAiRank === 1 || strongMatch || (best.totalTopicHits >= 2 && best.score >= 380))) {
           recTier = "HIGH_SUGGEST";
         } else {
           recTier = "NEEDS_REVIEW";
         }
 
+        const matchedSnippet = (best.matchedTerms || []).slice(0, 4).join(", ");
         if (best.kode === kbliAsal) {
-          recReason = `Kode awal ${kbliAsal} sudah selaras dengan kegiatan & rincian usaha (${(best.matchedTerms || []).slice(0, 3).join(", ") || best.judul}). Disarankan Tetap.`;
-        } else if (best.matchedTerms?.length > 0) {
-          recReason = `Cocok rincian (${best.matchedTerms.slice(0, 4).join(", ")}) pada ${best.judul}`;
+          recReason = `Kode awal ${kbliAsal} sudah selaras dengan kegiatan & rincian usaha (${matchedSnippet || best.judul}). Disarankan Tetap.`;
+        } else if (genAiRank === 1) {
+          recReason = matchedSnippet
+            ? `Prioritas GenAI Pusat #1 (${matchedSnippet}) — ${best.judul}`
+            : `Prioritas GenAI Pusat #1 — ${best.judul}`;
+        } else if (genAiRank >= 2) {
+          recReason = matchedSnippet
+            ? `Kandidat GenAI Pusat #${genAiRank} (cocok ${matchedSnippet}) pada ${best.judul}`
+            : `Kandidat GenAI Pusat #${genAiRank} — ${best.judul}`;
+        } else if (matchedSnippet) {
+          recReason = `Cocok rincian (${matchedSnippet}) pada ${best.judul}`;
         } else if (allowedCats.length > 0) {
           recReason = `Usulan ${best.kode} selaras dengan kategori diperbolehkan (${allowedCats.join("/")}).`;
         } else {
@@ -223,6 +232,55 @@ export async function parseKbliWorkbook(arrayBuffer) {
     const recMaster = recKbli ? getMasterKbliItem(recKbli) : null;
     const recJudul = recMaster ? recMaster.judul : s1 && s1.kode === recKbli ? s1.judul : "";
     const recDeskripsi = recMaster ? recMaster.deskripsi : "";
+
+    // Activity-based advisory suggestion for manual/R13b-conflict rows (does not mutate rec_kbli or bypass R13b)
+    let altKbli = "";
+    let altKat = "";
+    let altJudul = "";
+    let altReason = "";
+    if (!recKbli) {
+      const pureKw = getKeywordHint(combinedText, [], { nama: `${namaUsaha} ${namaKomersial}`, kegiatan, produk });
+      if (pureKw) {
+        altKbli = pureKw.kode;
+        altKat = pureKw.kategori;
+        altJudul = getMasterKbliItem(pureKw.kode)?.judul || pureKw.reason || "";
+        altReason = `Pola kegiatan cocok: ${pureKw.reason}`;
+      } else {
+        const candPriors = new Map();
+        const candBonuses = new Map();
+        const candCodes = [];
+        saranList.forEach((s, idx) => {
+          if (!s.kode) return;
+          candCodes.push(s.kode);
+          candPriors.set(s.kode, GENAI_RANK_PRIORS[idx] ?? 2);
+        });
+        if (!isInvalidAsal) {
+          candCodes.push(kbliAsal);
+          candBonuses.set(kbliAsal, flagGenai === "SESUAI" ? 1500 : 620);
+        }
+        const candHits = searchMasterKbliMulti(
+          { nama: `${namaUsaha} ${namaKomersial}`, kegiatan, produk },
+          {
+            allowedCats: [],
+            extraCodes: candCodes,
+            rankPriors: candPriors,
+            extraBonuses: candBonuses,
+            candidateCodesOnly: true,
+            limit: 2,
+          }
+        );
+        const topAlt = candHits[0] || s1 || null;
+        if (topAlt?.kode) {
+          altKbli = topAlt.kode;
+          altKat = topAlt.kategori || getMasterKbliItem(topAlt.kode)?.kategori || "";
+          altJudul = topAlt.judul || getMasterKbliItem(topAlt.kode)?.judul || "";
+          altReason =
+            topAlt.matchedTerms?.length > 0
+              ? `Cocok uraian (${topAlt.matchedTerms.slice(0, 4).join(", ")}) — cek bentrok R13b di FASIH`
+              : "Saran berbasis kegiatan/GenAI (R13b di kuesioner berbeda)";
+        }
+      }
+    }
 
     const routing = routeKbliToPjkSheet(recKat || katAsal, recKbli || kbliAsal);
 
@@ -268,6 +326,10 @@ export async function parseKbliWorkbook(arrayBuffer) {
       rec_judul: recJudul,
       rec_deskripsi: recDeskripsi,
       rec_reason: recReason,
+      alt_kbli: altKbli,
+      alt_kategori: altKat,
+      alt_judul: altJudul,
+      alt_reason: altReason,
       suggested_pjk_sheet: routing.sheet,
       routing_warning: routing.warning,
       kecamatan: "",

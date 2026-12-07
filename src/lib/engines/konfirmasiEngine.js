@@ -196,7 +196,8 @@ export async function exportKonfirmasiBuffer(srcBuffer, drafts, listUbSet, listU
     }
 
     ws.getCell(targetRow, 15).value = String(d.tindak_lanjut || "Belum");
-    if (d.keterangan) ws.getCell(targetRow, 16).value = String(d.keterangan);
+    // Kolom P diperuntukkan bagi penjelasan tindak lanjut dari PJK Pusat/Provinsi (bukan catatan daerah)
+    if (d.keterangan_pjk) ws.getCell(targetRow, 16).value = String(d.keterangan_pjk);
 
     if (dedupKey) seenKeys.add(dedupKey);
     writtenBySheet[sn] = (writtenBySheet[sn] || 0) + 1;

@@ -87,6 +87,23 @@ const DDL_STATEMENTS = [
     created_by_name TEXT NOT NULL DEFAULT 'Tim 3206',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
+  `CREATE TABLE IF NOT EXISTS team_actors (
+    name TEXT PRIMARY KEY,
+    satker TEXT NOT NULL DEFAULT '3206',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `ALTER TABLE team_actors ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`,
+  `CREATE TABLE IF NOT EXISTS ipas_result_files (
+    id TEXT PRIMARY KEY,
+    satker TEXT NOT NULL DEFAULT '3206',
+    file_name TEXT NOT NULL,
+    file_sha256 TEXT NOT NULL,
+    row_count INTEGER NOT NULL DEFAULT 0,
+    records_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    uploaded_by_name TEXT NOT NULL DEFAULT 'Tim 3206',
+    uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
   `CREATE TABLE IF NOT EXISTS sync_logs (
     id TEXT PRIMARY KEY,
     satker TEXT NOT NULL DEFAULT '3206',

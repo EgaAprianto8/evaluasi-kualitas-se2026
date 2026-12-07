@@ -4,32 +4,157 @@ import masterRaw from "../../data/master_kbli_2025.json" with { type: "json" };
 import { normalizeCategory, normalizeKbli } from "./common.js";
 
 const KEYWORD_KBLI_HINTS = [
-  [["TAMBAL BAN", "BENGKEL MOTOR", "REPARASI MOTOR", "SERVICE MOTOR", "SERVIS MOTOR"], "95320", "Reparasi Sepeda Motor"],
-  [["BENGKEL MOBIL", "REPARASI MOBIL", "SERVICE MOBIL", "SERVIS MOBIL"], "95311", "Reparasi Mobil"],
-  [["SERVICE HP", "SERVIS HP", "REPARASI HP"], "95102", "Reparasi Peralatan Komunikasi / HP"],
-  [["MENJAHIT PAKAIAN", "JAHIT PAKAIAN", "PENJAHIT", "TAILOR", "VERMAK", "PAYET"], "14120", "Penjahitan Pakaian Sesuai Pesanan", "95291", "Aktivitas Vermak Pakaian"],
-  [["WARKOP", "WARUNG KOPI", "KEDAI KOPI", "COFFE", "COFFEE", "KOPI SIAP SAJI"], "56303", "Kedai Minuman / Kopi"],
-  [["WARUNG NASI", "WARTEG", "RUMAH MAKAN", "KUPAT TAHU", "BAKSO", "MIE AYAM", "SEBLAK", "SATE", "SOTO", "NASI GORENG", "AYAM GEPREK", "PECEL LELE", "CILOK", "CIMOL"], "56102", "Warung Makan / Rumah Makan"],
-  [["KATERING", "CATERING", "MBG", "SPPG"], "56290", "Penyediaan Makanan Lainnya / Jasa Boga"],
-  [["JASA ANGKUT", "ANGKUTAN BARANG", "EKSPEDISI", "TRUK BARANG"], "49231", "Angkutan Bermotor Barang Umum"],
-  [["PANGKAS RAMBUT", "BARBER", "SALON KECANTIKAN", "POTONG RAMBUT"], "96210", "Pangkas Rambut & Salon"],
-  [["LAUNDRY", "LONDRY", "CUCI SETRIKA", "BINATU"], "96200", "Penatu / Binatu"],
-  [["VOUCHER WIFI", "RT RW NET", "JUAL WIFI", "INTERNET WIFI"], "61209", "Penjualan Kembali Telekomunikasi"],
-  [["RAUDHATUL ATHFAL", "BUSTANUL ATHFAL", "PAUD AL-QURAN", "PAUD ISLAM", "TK ISLAM", "TKQ", "TKA"], "85103", "Pendidikan Prasekolah Keagamaan Islam"],
-  [["PENDIDIKAN AGAMA", "MADRASAH DINIYAH", "MADRASAH DINIAH", "TPQ", "TPA", "PENGAJIAN", "PESANTREN NONFORMAL"], "85542", "Pendidikan Keagamaan Nonformal"],
-  [["PENDIDIKAN USIA DINI", "PAUD", "TAMAN KANAK"], "85102", "Pendidikan Taman Kanak-Kanak / PAUD Swasta"],
-  [["WAJIT", "WAJIK", "KUE BASAH", "SERABI", "SURABI", "JAJANAN PASAR", "MARTABAK"], "10792", "Industri Kue Basah", "47242", "Perdagangan Eceran Roti, Kue Kering & Kue Basah"],
-  [["ODADING"], "47242", "Perdagangan Eceran Roti & Kue", "10710", "Industri Produk Bakeri"],
-  [["ISI ULANG OKSIGEN", "PENJUALAN OKSIGEN"], "47779", "Perdagangan Eceran Bahan Kimia & Gas Non-LPG", "20112", "Industri Gas Industri"],
-  [["JASA KETIK", "JASA PENGETIKAN", "TUGAS KULIAH", "PRINT DOKUMEN", "JASA PRINT", "KETIK DAN PRINT"], "82100", "Penyiapan Dokumen, Pengetikan & Penunjang Kantor"],
-  [["FOTOCOPY", "PHOTOCOPY", "FOTOKOPI"], "82100", "Jasa Fotokopi & Penyiapan Dokumen", "18111", "Pencetakan Umum"],
-  [["JASA MURAL", "LUKIS DINDING"], "90120", "Aktivitas Penciptaan Karya Seni Rupa"],
-  [["FREELANCE MC", "PEMBAWA ACARA"], "90200", "Aktivitas Seni Pertunjukan & Hiburan Panggung"],
-  [["SERVICE JEMURAN", "REPARASI JEMURAN"], "95240", "Reparasi & Pemeliharaan Furnitur dan Perlengkapan Rumah"],
-  [["UMROH", "UMRAH", "BIRO PERJALANAN", "TRAVEL HAJI"], "79122", "Biro Perjalanan Ibadah Umrah & Haji"],
-  [["MENDONG", "ANYAMAN BAMBU", "ANYAMAN ROTAN", "ANYAMAN PANDAN"], "16291", "Industri Barang Anyaman"],
-  [["BAHAN BANGUNAN", "MATERIAL KONSTRUKSI", "MATERIAL BANGUNAN", "TOKO BANGUNAN"], "47521", "Perdagangan Eceran Bahan & Material Konstruksi"],
-  [["KELONTONG", "KELONTONGAN", "SEMBAKO", "WARUNG HARIAN"], "47112", "Perdagangan Eceran Makanan/Minuman/Barang Harian"],
+  {
+    keywords: ["TAMBAL BAN", "BENGKEL MOTOR", "REPARASI MOTOR", "SERVICE MOTOR", "SERVIS MOTOR", "MESIN MOTOR"],
+    kode: "95320",
+    reason: "Reparasi Sepeda Motor",
+  },
+  {
+    keywords: ["BENGKEL MOBIL", "REPARASI MOBIL", "SERVICE MOBIL", "SERVIS MOBIL"],
+    excludeRe: /\bMOTOR\b/,
+    kode: "95311",
+    reason: "Reparasi Mobil",
+  },
+  {
+    keywords: ["SERVICE HP", "SERVIS HP", "REPARASI HP"],
+    kode: "95102",
+    reason: "Reparasi Peralatan Komunikasi / HP",
+  },
+  {
+    keywords: ["MENJAHIT PAKAIAN", "JAHIT PAKAIAN", "PENJAHIT", "TAILOR", "VERMAK", "PAYET"],
+    kode: "14120",
+    reason: "Penjahitan Pakaian Sesuai Pesanan",
+    altKode: "95291",
+    altReason: "Aktivitas Vermak Pakaian",
+  },
+  {
+    keywords: ["WARKOP", "WARUNG KOPI", "KEDAI KOPI", "COFFEE", "KOPI SIAP SAJI"],
+    kode: "56303",
+    reason: "Kedai Minuman / Kopi",
+  },
+  {
+    keywords: ["JASA MEMASAK", "MEMASAK NIKAHAN", "MASAK HAJAT", "HAJATAN", "NIKAHAN", "EVENT CATERING", "CATERING ACARA", "KATERING ACARA"],
+    excludeRe: /\b(SEWA|MENYEWAKAN|PENYEWAAN|GEDUNG|TENDA|DEKORASI|WO|WEDDING ORGANIZER|RIAS|PANGGUNG|SOUND)\b/,
+    kode: "56210",
+    reason: "Aktivitas Jasa Boga untuk Acara Tertentu (Event Catering)",
+  },
+  {
+    keywords: ["KATERING", "CATERING", "MBG", "SPPG"],
+    excludeRe: /\b(SEWA|MENYEWAKAN|PENYEWAAN|BANGUNAN|GEDUNG|LOKASI|KONSTRUKSI)\b/,
+    kode: "56290",
+    reason: "Aktivitas Penyediaan Jasa Boga Lainnya",
+  },
+  {
+    keywords: ["WARUNG TENDA", "GEROBAK DORONG", "FOOD TRUCK", "KAKI LIMA", "MAKANAN KELILING"],
+    kode: "56102",
+    reason: "Aktivitas Penyediaan Makanan di Bangunan Tidak Tetap",
+  },
+  {
+    keywords: ["JASA ANGKUT", "ANGKUTAN BARANG", "EKSPEDISI", "TRUK BARANG", "ANGKUTAN UMUM"],
+    kode: "49231",
+    reason: "Angkutan Bermotor Barang Umum",
+  },
+  {
+    keywords: ["PANGKAS RAMBUT", "BARBER", "SALON KECANTIKAN", "POTONG RAMBUT"],
+    excludeRe: /\b(ALAT|PERLENGKAPAN|INTERIOR|KURSI|TOKO|JUAL|PENJUALAN|PRODUKSI)\b/,
+    kode: "96210",
+    reason: "Pangkas Rambut & Salon",
+  },
+  {
+    keywords: ["LAUNDRY", "LONDRY", "CUCI SETRIKA", "BINATU"],
+    kode: "96200",
+    reason: "Penatu / Binatu",
+  },
+  {
+    keywords: ["VOUCHER WIFI", "RT RW NET", "JUAL WIFI", "INTERNET WIFI"],
+    kode: "61209",
+    reason: "Penjualan Kembali Telekomunikasi",
+  },
+  {
+    keywords: ["RAUDHATUL ATHFAL", "BUSTANUL ATHFAL", "PAUD ISLAM", "TK ISLAM", "TKQ", "TKA"],
+    kode: "85103",
+    reason: "Pendidikan Prasekolah Keagamaan Islam",
+  },
+  {
+    keywords: ["PENDIDIKAN AGAMA", "MADRASAH DINIYAH", "MADRASAH DINIAH", "TPQ", "TPA", "PENGAJIAN", "PESANTREN NONFORMAL"],
+    kode: "85542",
+    reason: "Pendidikan Keagamaan Nonformal",
+  },
+  {
+    keywords: ["PENDIDIKAN USIA DINI", "PAUD", "TAMAN KANAK"],
+    excludeRe: /\bISLAM\b/,
+    kode: "85102",
+    reason: "Pendidikan Taman Kanak-Kanak / PAUD Swasta",
+  },
+  {
+    keywords: ["WAJIT", "WAJIK", "KUE BASAH", "SERABI", "SURABI", "JAJANAN PASAR", "MARTABAK"],
+    kode: "10792",
+    reason: "Industri Kue Basah",
+    altKode: "47242",
+    altReason: "Perdagangan Eceran Roti, Kue Kering & Kue Basah",
+  },
+  {
+    keywords: ["ODADING"],
+    kode: "47242",
+    reason: "Perdagangan Eceran Roti & Kue",
+    altKode: "10710",
+    altReason: "Industri Produk Bakeri",
+  },
+  {
+    keywords: ["ISI ULANG OKSIGEN", "PENJUALAN OKSIGEN"],
+    kode: "47779",
+    reason: "Perdagangan Eceran Bahan Kimia & Gas Non-LPG",
+    altKode: "20112",
+    altReason: "Industri Gas Industri",
+  },
+  {
+    keywords: ["JASA KETIK", "JASA PENGETIKAN", "TUGAS KULIAH", "PRINT DOKUMEN", "JASA PRINT", "KETIK DAN PRINT"],
+    kode: "82100",
+    reason: "Penyiapan Dokumen, Pengetikan & Penunjang Kantor",
+  },
+  {
+    keywords: ["FOTOCOPY", "PHOTOCOPY", "FOTOKOPI"],
+    kode: "82100",
+    reason: "Jasa Fotokopi & Penyiapan Dokumen",
+    altKode: "18111",
+    altReason: "Pencetakan Umum",
+  },
+  {
+    keywords: ["JASA MURAL", "LUKIS DINDING"],
+    kode: "90120",
+    reason: "Aktivitas Penciptaan Karya Seni Rupa",
+  },
+  {
+    keywords: ["FREELANCE MC", "PEMBAWA ACARA"],
+    kode: "90200",
+    reason: "Aktivitas Seni Pertunjukan & Hiburan Panggung",
+  },
+  {
+    keywords: ["SERVICE JEMURAN", "REPARASI JEMURAN"],
+    kode: "95240",
+    reason: "Reparasi & Pemeliharaan Furnitur dan Perlengkapan Rumah",
+  },
+  {
+    keywords: ["UMROH", "UMRAH", "BIRO PERJALANAN", "TRAVEL HAJI"],
+    kode: "79122",
+    reason: "Biro Perjalanan Ibadah Umrah & Haji",
+  },
+  {
+    keywords: ["MENDONG", "ANYAMAN BAMBU", "ANYAMAN ROTAN", "ANYAMAN PANDAN"],
+    kode: "16291",
+    reason: "Industri Barang Anyaman",
+  },
+  {
+    keywords: ["BAHAN BANGUNAN", "MATERIAL KONSTRUKSI", "MATERIAL BANGUNAN", "TOKO BANGUNAN"],
+    excludeRe: /\b(PABRIK|PENGGERGAJIAN|PENGGILINGAN)\b/,
+    kode: "47521",
+    reason: "Perdagangan Eceran Bahan & Material Konstruksi",
+  },
+  {
+    keywords: ["KELONTONG", "KELONTONGAN", "WARUNG HARIAN"],
+    kode: "47112",
+    reason: "Perdagangan Eceran Makanan/Minuman/Barang Harian",
+  },
 ];
 
 const STOP_WORDS = new Set([
@@ -325,12 +450,12 @@ function scoreGroupField(groups, it) {
     if (inTitlePrimary || inDescPrimary) {
       matchedCount += 1;
       if (isGeneric) {
-        score += 10;
+        score += 8;
       } else {
         topicHits += 1;
-        const base = inTitlePrimary ? 52 : 34;
-        const rareBoost = g.idf >= 2.5 ? 95 : 0;
-        score += base * (1 + g.idf * 0.85) + rareBoost;
+        const base = inTitlePrimary ? 46 : 22;
+        const rareBoost = inTitlePrimary && g.idf >= 2.5 ? 55 : g.idf >= 3.0 ? 18 : 0;
+        score += base * (1 + Math.min(2.8, g.idf * 0.6)) + rareBoost;
         matchedTerms.push(g.primary);
       }
       continue;
@@ -354,16 +479,16 @@ function scoreGroupField(groups, it) {
     if (matchedVar) {
       matchedCount += 1;
       if (isGeneric) {
-        score += 6;
+        score += 5;
       } else {
         topicHits += 1;
-        const base = varInTitle ? 32 : 20;
-        score += base * Math.min(2.6, 1 + g.idf * 0.42);
+        const base = varInTitle ? 34 : 18;
+        score += base * Math.min(2.4, 1 + g.idf * 0.4);
         matchedTerms.push(g.primary);
       }
     } else if (!isGeneric && it._negDescSet.has(g.primary)) {
       // Explicit exclusion clause in KBLI 2025 ("Kelompok ini tidak mencakup ...")
-      score -= 18;
+      score -= 22;
     }
   }
 
@@ -539,17 +664,30 @@ export function searchMasterKbliMulti(
     const prodRes = prodGroups.length ? scoreGroupField(prodGroups, it) : { score: 0, topicHits: 0, matchedCount: 0, matchedTerms: [] };
     const namaRes = namaGroups.length ? scoreGroupField(namaGroups, it) : { score: 0, topicHits: 0, matchedCount: 0, matchedTerms: [] };
 
+    const uniqueTopicTerms = Array.from(
+      new Set([...kegRes.matchedTerms, ...prodRes.matchedTerms, ...namaRes.matchedTerms])
+    );
+    const uniqueTopicCount = uniqueTopicTerms.length;
     const totalTopicHits = kegRes.topicHits + prodRes.topicHits + namaRes.topicHits;
     const fieldsCovered =
       (kegRes.topicHits > 0 ? 1 : 0) +
       (prodRes.topicHits > 0 ? 1 : 0) +
       (namaRes.topicHits > 0 ? 1 : 0);
 
-    let totalScore = kegRes.score * 2.1 + prodRes.score * 1.35 + namaRes.score * 1.05;
+    // Avoid amplifying a single repeated word across Nama/Kegiatan/Produk into a multi-field score spike
+    const kegNewWeight = 1.65;
+    const prodNewTerms = prodRes.matchedTerms.filter((t) => !kegRes.matchedTerms.includes(t)).length;
+    const prodWeight = prodRes.topicHits > 0 ? (prodNewTerms > 0 ? 1.25 : 0.35) : 1.0;
+    const namaNewTerms = namaRes.matchedTerms.filter(
+      (t) => !kegRes.matchedTerms.includes(t) && !prodRes.matchedTerms.includes(t)
+    ).length;
+    const namaWeight = namaRes.topicHits > 0 ? (namaNewTerms > 0 ? 0.95 : 0.25) : 0.8;
 
-    // Cross-field synergy: strongly reward candidates backed by BOTH activity & details/name
-    if (fieldsCovered >= 2) {
-      totalScore += (fieldsCovered - 1) * 115;
+    let totalScore = kegRes.score * kegNewWeight + prodRes.score * prodWeight + namaRes.score * namaWeight;
+
+    // Cross-field synergy ONLY when at least 2 distinct topic concepts align across fields
+    if (fieldsCovered >= 2 && uniqueTopicCount >= 2) {
+      totalScore += (fieldsCovered - 1) * 90;
     } else if (hasKegTopic && hasProdTopic && kegRes.topicHits === 0 && namaRes.topicHits === 0 && prodRes.topicHits > 0) {
       // Guard against single-field traps (e.g. matching only "novel, cerpen" while ignoring "Jasa tugas kuliah" + "PRIN")
       totalScore *= 0.45;
@@ -574,7 +712,7 @@ export function searchMasterKbliMulti(
       totalScore += 135;
     }
     if (hasTrade && !hasMake && it.kategori === "C" && (!allowedSet || allowedSet.has("G"))) {
-      totalScore -= 220;
+      totalScore -= 320;
     }
     if (hasTrade && !hasMake && !hasFarmCue && it.kategori === "A" && (!allowedSet || allowedSet.has("G"))) {
       totalScore -= 260;
@@ -611,6 +749,9 @@ export function searchMasterKbliMulti(
       totalTopicHits >= 1 && !it._judulLow.includes("ytdl") && !/^96900|47192|47799|85699|74999$/.test(it.kode)
         ? bonusMap.get(it.kode) || 0
         : 0;
+    if (it._judulLow.includes("ytdl")) {
+      totalScore -= 260;
+    }
     if (
       !inSaranList &&
       (it._judulLow.includes("ytdl") || it.kode.startsWith("91")) &&
@@ -656,10 +797,41 @@ export function searchMasterKbliMulti(
   }));
 }
 
-export function getKeywordHint(text, allowedCats = null) {
+function hasKeywordPhrase(haystackUpper, phrase) {
+  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  return new RegExp(`(?:^|[^A-Z0-9])${escaped}(?:$|[^A-Z0-9])`).test(haystackUpper);
+}
+
+function findHintInText(searchUpper, fullUpper, { isTrade, isMake, allowedSet }) {
+  for (const entry of KEYWORD_KBLI_HINTS) {
+    if (!entry.keywords.some((kw) => hasKeywordPhrase(searchUpper, kw))) continue;
+    if (entry.excludeRe && entry.excludeRe.test(fullUpper)) continue;
+
+    const primaryRec = getMasterKbliItem(entry.kode);
+    const altRec = entry.altKode ? getMasterKbliItem(entry.altKode) : null;
+
+    const primaryAllowed = primaryRec && (!allowedSet || allowedSet.has(primaryRec.kategori));
+    const altAllowed = altRec && (!allowedSet || allowedSet.has(altRec.kategori));
+
+    if (altAllowed && isTrade && !isMake && primaryRec?.kategori === "C") {
+      return { kode: altRec.kode, kategori: altRec.kategori, judul: altRec.judul, reason: entry.altReason || altRec.judul };
+    }
+    if (primaryAllowed) {
+      return { kode: primaryRec.kode, kategori: primaryRec.kategori, judul: primaryRec.judul, reason: entry.reason };
+    }
+    if (altAllowed) {
+      return { kode: altRec.kode, kategori: altRec.kategori, judul: altRec.judul, reason: entry.altReason || entry.reason };
+    }
+  }
+  return null;
+}
+
+export function getKeywordHint(text, allowedCats = null, fields = null) {
   const rawStr = String(text || "");
   const upper = rawStr.toUpperCase();
-  const low = tokenizeText(rawStr).join(" ");
+  const activityStr = fields ? `${fields.kegiatan || ""} ${fields.produk || ""}`.trim() : "";
+  const activityUpper = activityStr.toUpperCase();
+  const low = tokenizeText(activityStr || rawStr).join(" ");
   const isTrade = TRADE_VERB_RE.test(low);
   const isMake = MAKE_VERB_RE.test(low);
   const allowedSet = Array.isArray(allowedCats) && allowedCats.length > 0 ? new Set(allowedCats) : null;
@@ -672,25 +844,10 @@ export function getKeywordHint(text, allowedCats = null) {
     }
   }
 
-  for (const [keywords, primaryCode, primaryReason, altCode, altReason] of KEYWORD_KBLI_HINTS) {
-    if (!keywords.some((kw) => upper.includes(kw))) continue;
-
-    const primaryRec = getMasterKbliItem(primaryCode);
-    const altRec = altCode ? getMasterKbliItem(altCode) : null;
-
-    // Pick alternate trade/service code when pure trade verb conflicts with C or primary violates allowedCats
-    const primaryAllowed = primaryRec && (!allowedSet || allowedSet.has(primaryRec.kategori));
-    const altAllowed = altRec && (!allowedSet || allowedSet.has(altRec.kategori));
-
-    if (altAllowed && (isTrade && !isMake && primaryRec?.kategori === "C")) {
-      return { kode: altRec.kode, kategori: altRec.kategori, judul: altRec.judul, reason: altReason || altRec.judul };
-    }
-    if (primaryAllowed) {
-      return { kode: primaryRec.kode, kategori: primaryRec.kategori, judul: primaryRec.judul, reason: primaryReason };
-    }
-    if (altAllowed) {
-      return { kode: altRec.kode, kategori: altRec.kategori, judul: altRec.judul, reason: altReason || primaryReason };
-    }
+  // Prefer explicit match inside Kegiatan + Produk before falling back to Nama Usaha
+  if (activityUpper) {
+    const fromActivity = findHintInText(activityUpper, upper, { isTrade, isMake, allowedSet });
+    if (fromActivity) return fromActivity;
   }
-  return null;
+  return findHintInText(upper, upper, { isTrade, isMake, allowedSet });
 }

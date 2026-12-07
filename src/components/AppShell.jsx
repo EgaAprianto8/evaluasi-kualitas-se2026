@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -8,17 +9,20 @@ import {
   AlertTriangle,
   FileSearch,
   FileSpreadsheet,
+  Activity,
   Eye,
-  Save,
   HelpCircle,
-  Upload,
   LogOut,
   Database,
   RefreshCw,
   UserCheck,
+  ChevronDown,
+  PanelLeftClose,
+  PanelLeftOpen,
+  X,
 } from "lucide-react";
 import { useSession } from "@/context/SessionContext";
-import { CheckpointModal, GuideModal, PreviewModal, UploadFilesModal } from "@/components/AppModals";
+import { ActorSelectModal, GuideModal, PreviewModal } from "@/components/AppModals";
 import { fmtWib } from "@/lib/formatters";
 
 const NAV_ITEMS = [
@@ -27,19 +31,21 @@ const NAV_ITEMS = [
   { href: "/ntb", label: "Minus & Ekstrim", icon: AlertTriangle, countKey: "ntb" },
   { href: "/ipas", label: "Permintaan Data", icon: FileSearch, countKey: "ipas" },
   { href: "/export", label: "Hasil & Export", icon: FileSpreadsheet, countKey: "export" },
+  { href: "/monitor", label: "Monitor Progress", icon: Activity, countKey: "monitor" },
 ];
 
 export default function AppShell({ children }) {
   const pathname = usePathname();
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const {
     summary,
+    loading,
     actorName,
-    updateActorName,
+    setActorModalOpen,
     refreshFromNeon,
     openExportPreview,
-    setCheckpointOpen,
     setGuideOpen,
-    setUploadModalOpen,
     logout,
   } = useSession();
 
@@ -55,9 +61,7 @@ export default function AppShell({ children }) {
   const ntbCount = summary?.ntb?.ntb_minus_count || 0;
   const ipasCount = summary?.ipas?.drafts_count || 0;
   const konfCount = summary?.konfirmasi?.drafts_count || 0;
-  const inputEntries = Object.values(summary?.inputs || {});
-  const loadedInputs = inputEntries.filter((x) => x.exists).length;
-  const totalInputs = inputEntries.length || 6;
+  const actorCount = summary?.team_actors?.length || 0;
 
   const badgeText = (key) => {
     if (!summary) return null;
@@ -65,23 +69,68 @@ export default function AppShell({ children }) {
     if (key === "ntb") return `${ntbCount}`;
     if (key === "ipas") return ipasCount > 0 ? `${ipasCount}` : null;
     if (key === "export") return konfCount > 0 ? `${konfCount}` : null;
+    if (key === "monitor") return actorCount > 0 ? `${actorCount}` : null;
     return null;
   };
 
+  const sidebarDbLabel =
+    loading || db.syncing
+      ? "Menghubungkan Database..."
+      : db.connected
+        ? "Database Tim Aktif"
+        : "Koneksi DB Terputus";
+
+  const isActorBlocked = !loading && db.connected && !actorName;
+
   return (
-    <div className="min-h-screen flex flex-col lg:block">
-      <aside className="border-b border-slate-200 bg-white lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col lg:border-b-0 lg:border-r">
-        <div className="flex h-16 shrink-0 items-center gap-3 border-b border-slate-100 px-5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-600 text-xs font-bold text-white shadow-sm">
-            SE26
+    <div className="min-h-screen">
+      <div className={isActorBlocked ? "pointer-events-none select-none blur-[2px] transition" : ""}>
+      {/* Backdrop overlay when vertical sidebar drawer is opened on narrow screens */}
+      {mobileSidebarOpen && (
+        <div
+          onClick={() => setMobileSidebarOpen(false)}
+          className="fixed inset-0 z-40 bg-slate-900/35 backdrop-blur-[1px] lg:hidden"
+        />
+      )}
+
+      <aside
+        aria-label="Navigasi Utama"
+        className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-slate-200 bg-white shadow-lg transition-transform duration-200 ease-out lg:z-40 lg:shadow-none ${
+          mobileSidebarOpen ? "translate-x-0" : "-translate-x-full"
+        } ${desktopSidebarOpen ? "lg:translate-x-0" : "lg:-translate-x-full"}`}
+      >
+        <div className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-orange-600 text-xs font-bold text-white shadow-sm">
+              SE26
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-semibold leading-tight text-slate-900">
+                Kualitas Data SE2026
+              </div>
+              <div className="truncate text-xs text-slate-500">Sensus Ekonomi 2026</div>
+            </div>
           </div>
-          <div>
-            <div className="text-sm font-semibold leading-tight text-slate-900">Kualitas Data SE2026</div>
-            <div className="text-xs text-slate-500">Sensus Ekonomi 2026</div>
-          </div>
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen(false)}
+            aria-label="Tutup Sidebar"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 lg:hidden"
+          >
+            <X className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setDesktopSidebarOpen(false)}
+            title="Sembunyikan Sidebar"
+            aria-label="Sembunyikan Sidebar"
+            className="hidden rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 lg:inline-flex"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
         </div>
 
-        <nav className="flex gap-1 overflow-x-auto p-3 lg:flex-1 lg:flex-col lg:overflow-y-auto">
+        <nav className="flex flex-1 flex-col gap-1 overflow-y-auto p-3">
           {NAV_ITEMS.map((item) => {
             const active =
               item.href === "/" ? pathname === "/" : pathname?.startsWith(item.href);
@@ -91,6 +140,7 @@ export default function AppShell({ children }) {
               <Link
                 key={item.href}
                 href={item.href}
+                onClick={() => setMobileSidebarOpen(false)}
                 className={`flex shrink-0 items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
                   active
                     ? "bg-orange-600 text-white shadow-sm"
@@ -98,7 +148,7 @@ export default function AppShell({ children }) {
                 }`}
               >
                 <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4" />
+                  <Icon className="h-4 w-4 shrink-0" />
                   <span>{item.label}</span>
                 </span>
                 {b && (
@@ -115,15 +165,33 @@ export default function AppShell({ children }) {
           })}
         </nav>
 
-        <div className="hidden space-y-2 border-t border-slate-100 p-4 text-xs text-slate-500 lg:mt-auto lg:block">
+        <div className="mt-auto space-y-2 border-t border-slate-100 p-4 text-xs text-slate-500">
           <div className="flex items-center justify-between gap-1 font-medium text-slate-700">
             <span className="inline-flex items-center gap-1.5">
-              <Database className={`h-3.5 w-3.5 ${db.connected ? "text-emerald-600" : "text-slate-400"}`} />
-              {db.connected ? "Database Neon Aktif" : "Database Offline"}
+              <Database
+                className={`h-3.5 w-3.5 ${
+                  loading || db.syncing
+                    ? "text-amber-500"
+                    : db.connected
+                      ? "text-emerald-600"
+                      : "text-rose-500"
+                }`}
+              />
+              {sidebarDbLabel}
             </span>
           </div>
-          <div>Simpan otomatis ke Database Neon tim</div>
-          {lastWork ? (
+          {!loading && !db.syncing && !db.connected ? (
+            <div className="space-y-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-700">
+              <div>{db.syncError || "Server aplikasi lokal belum berjalan atau gagal menjangkau database."}</div>
+              <button
+                type="button"
+                onClick={() => refreshFromNeon()}
+                className="font-semibold underline hover:text-rose-900"
+              >
+                Coba sambungkan ulang
+              </button>
+            </div>
+          ) : lastWork ? (
             <div className="rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] text-slate-600">
               <div className="font-semibold text-slate-700">Update Kerja Terakhir</div>
               <div className="mt-0.5">{fmtWib(lastWork.updated_at)}</div>
@@ -133,85 +201,87 @@ export default function AppShell({ children }) {
             <div className="text-[11px] text-slate-400">
               {lastSrc
                 ? `File portal: ${fmtWib(lastSrc.synced_at)}`
-                : "Belum ada pembaruan database"}
+                : "Menunggu aktivitas kerja tim"}
             </div>
           )}
         </div>
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col lg:pl-64">
+      <div
+        className={`flex min-w-0 flex-1 flex-col transition-[padding] duration-200 ease-out ${
+          desktopSidebarOpen ? "lg:pl-64" : "lg:pl-0"
+        }`}
+      >
         <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
           <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
             <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
-                  db.connected
-                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
-                    : "bg-slate-100 text-slate-600 ring-1 ring-slate-200"
+              <button
+                type="button"
+                onClick={() => setMobileSidebarOpen((v) => !v)}
+                aria-label={mobileSidebarOpen ? "Sembunyikan Sidebar" : "Tampilkan Sidebar"}
+                title={mobileSidebarOpen ? "Sembunyikan Sidebar" : "Tampilkan Sidebar"}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 lg:hidden"
+              >
+                {mobileSidebarOpen ? (
+                  <PanelLeftClose className="h-4 w-4 text-slate-600" />
+                ) : (
+                  <PanelLeftOpen className="h-4 w-4 text-slate-600" />
+                )}
+                <span>Menu</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDesktopSidebarOpen((v) => !v)}
+                aria-label={desktopSidebarOpen ? "Sembunyikan Sidebar" : "Tampilkan Sidebar"}
+                title={desktopSidebarOpen ? "Sembunyikan Sidebar" : "Tampilkan Sidebar"}
+                className="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 lg:inline-flex"
+              >
+                {desktopSidebarOpen ? (
+                  <PanelLeftClose className="h-4 w-4 text-slate-600" />
+                ) : (
+                  <PanelLeftOpen className="h-4 w-4 text-orange-600" />
+                )}
+                <span>{desktopSidebarOpen ? "Tutup Sidebar" : "Tampilkan Sidebar"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActorModalOpen(true)}
+                title="Pilih atau tambahkan pemegang akun yang sedang bekerja"
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition ${
+                  actorName
+                    ? "border-slate-200 bg-slate-50/90 text-slate-700 hover:bg-slate-100"
+                    : "border-orange-300 bg-orange-50 text-orange-800 hover:bg-orange-100"
                 }`}
               >
-                <Database className="h-3.5 w-3.5" />
-                {db.syncing
-                  ? "Menyinkronkan Neon..."
-                  : db.connected
-                    ? "Tersinkron Neon"
-                    : "Neon Terputus"}
-              </span>
-
-              <label
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-1 text-xs text-slate-600 focus-within:border-orange-400 focus-within:bg-white"
-                title="Isi nama pemegang akun saat ini (tersimpan lokal browser, bebas tanpa syarat)"
-              >
-                <UserCheck className="h-3.5 w-3.5 shrink-0 text-orange-600" />
-                <span className="hidden text-[11px] font-medium text-slate-500 sm:inline">Pemegang Akun:</span>
-                <input
-                  type="text"
-                  value={actorName}
-                  onChange={(e) => updateActorName(e.target.value)}
-                  placeholder="Isi nama Anda..."
-                  aria-label="Nama pemegang akun"
-                  className="w-28 bg-transparent text-xs font-semibold text-slate-800 outline-none placeholder:font-normal placeholder:text-slate-400 sm:w-32"
-                />
-              </label>
+                <UserCheck className={`h-3.5 w-3.5 shrink-0 ${actorName ? "text-orange-600" : "text-orange-700"}`} />
+                <span className="text-[11px] font-medium text-slate-500">Pemegang Akun:</span>
+                <span className="font-semibold text-slate-900">
+                  {actorName || "Pilih / Tambah Nama"}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              </button>
 
               <button
                 type="button"
                 onClick={() => refreshFromNeon()}
                 disabled={db.syncing}
-                title="Ambil progres terbaru tim dan file sumber dari Database Neon"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
+                title="Ambil progres terbaru tim dan file sumber dari database"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
               >
-                <RefreshCw className={`h-3 w-3 ${db.syncing ? "animate-spin text-orange-600" : "text-slate-500"}`} />
-                <span className="hidden md:inline">{db.syncing ? "Menyinkronkan..." : "Sinkronkan DB"}</span>
+                <RefreshCw className={`h-3.5 w-3.5 ${db.syncing ? "animate-spin text-orange-600" : "text-slate-500"}`} />
+                <span className="hidden sm:inline">{db.syncing ? "Menyinkronkan..." : "Segarkan Data"}</span>
               </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setUploadModalOpen(true)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                  loadedInputs < totalInputs
-                    ? "border-orange-300 bg-orange-50 text-orange-800 hover:bg-orange-100"
-                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
-              >
-                <Upload className="h-3.5 w-3.5" />
-                Upload File ({loadedInputs}/{totalInputs})
-              </button>
               <button
                 type="button"
                 onClick={openExportPreview}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
               >
                 <Eye className="h-3.5 w-3.5" /> Preview Hasil
-              </button>
-              <button
-                type="button"
-                onClick={() => setCheckpointOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-              >
-                <Save className="h-3.5 w-3.5" /> Checkpoint
               </button>
               <button
                 type="button"
@@ -234,11 +304,11 @@ export default function AppShell({ children }) {
 
         <main className="mx-auto w-full max-w-6xl flex-1 p-5">{children}</main>
       </div>
+      </div>
 
+      <ActorSelectModal />
       <PreviewModal />
-      <CheckpointModal />
       <GuideModal />
-      <UploadFilesModal />
     </div>
   );
 }

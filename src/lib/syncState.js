@@ -5,13 +5,36 @@ import { INPUT_SLOT_LABELS, SATKER_CODE } from "./engines/constants.js";
 export const VALID_SLOTS = new Set(Object.keys(INPUT_SLOT_LABELS));
 export const DEFAULT_ACTOR_NAME = `Tim ${SATKER_CODE}`;
 
-/** Sanitizes free-text account holder / operator name with zero strict rules. */
-export function normalizeActorName(raw) {
-  const cleaned = String(raw ?? "")
+/** Sanitizes free-text account holder / operator name without falling back to default. */
+export function cleanActorName(raw) {
+  return String(raw ?? "")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 80);
-  return cleaned || DEFAULT_ACTOR_NAME;
+}
+
+/** Sanitizes free-text account holder / operator name with zero strict rules. */
+export function normalizeActorName(raw) {
+  return cleanActorName(raw) || DEFAULT_ACTOR_NAME;
+}
+
+export function isSameActor(a, b) {
+  const ca = cleanActorName(a).toLowerCase();
+  const cb = cleanActorName(b).toLowerCase();
+  return Boolean(ca && cb && ca === cb);
+}
+
+/** True when a record belongs to another specific team member (unclaimed/default rows stay editable). */
+export function isOwnedByOtherActor(ownerName, currentActor) {
+  const owner = cleanActorName(ownerName);
+  if (!owner || owner.toLowerCase() === DEFAULT_ACTOR_NAME.toLowerCase()) {
+    return false;
+  }
+  const me = cleanActorName(currentActor);
+  if (!me || me.toLowerCase() === DEFAULT_ACTOR_NAME.toLowerCase()) {
+    return true;
+  }
+  return owner.toLowerCase() !== me.toLowerCase();
 }
 
 export function isValidSlot(slot) {
