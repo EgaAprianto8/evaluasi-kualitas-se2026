@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Download, CheckCircle2, AlertCircle, Trash2, Upload, Eye, Lock } from "lucide-react";
+import { Download, CheckCircle2, AlertCircle, Trash2, Upload, Eye, Lock, ChevronDown, ChevronUp } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
 import { getMasterKbliItem } from "@/lib/engines/kbliMaster";
@@ -17,6 +17,52 @@ const SOURCE_LABEL = {
   ntb: "Tabulasi NTB",
   manual: "Input Manual",
 };
+
+function KbliInfoBox({ info, tone = "slate" }) {
+  const [expanded, setExpanded] = useState(false);
+  if (!info) return null;
+  const isEmerald = tone === "emerald";
+  const boxCls = isEmerald
+    ? "border-emerald-200/80 bg-white/85 text-emerald-950"
+    : "border-slate-200/80 bg-slate-50 text-slate-700";
+  const titleCls = isEmerald ? "text-emerald-900" : "text-slate-900";
+  const btnCls = isEmerald
+    ? "text-emerald-700 hover:text-emerald-900"
+    : "text-slate-600 hover:text-slate-900";
+  const descCls = isEmerald ? "text-emerald-900/80" : "text-slate-600";
+
+  return (
+    <div className={`mt-2 space-y-1.5 rounded-lg border p-2.5 text-[11px] ${boxCls}`}>
+      <div className={`font-semibold leading-snug ${titleCls}`}>
+        Kat. {info.kategori} — {info.judul}
+      </div>
+      {info.deskripsi && (
+        <div>
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className={`inline-flex items-center gap-1 text-[11px] font-medium underline-offset-2 hover:underline ${btnCls}`}
+          >
+            {expanded ? (
+              <>
+                <ChevronUp className="h-3.5 w-3.5" /> Sembunyikan penjelasan KBLI
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-3.5 w-3.5" /> Lihat penjelasan KBLI
+              </>
+            )}
+          </button>
+          {expanded && (
+            <p className={`mt-1.5 max-h-40 overflow-y-auto border-t border-current/10 pt-1.5 leading-relaxed ${descCls}`}>
+              {info.deskripsi}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function ExportPage() {
   const { summary, deleteKonfirmasiDraft, triggerExport, loadSingleSlotFile } = useSession();
@@ -412,16 +458,7 @@ export default function ExportPage() {
                     Nilai mentah: {String(detailDraft.nilai_asal)}
                   </div>
                 )}
-                {origKbliInfo && (
-                  <div className="mt-2 space-y-1 rounded-lg border border-slate-200/80 bg-slate-50 p-2.5 text-[11px] text-slate-700">
-                    <div className="font-semibold text-slate-900">
-                      Kat. {origKbliInfo.kategori} — {origKbliInfo.judul}
-                    </div>
-                    {origKbliInfo.deskripsi && (
-                      <p className="leading-relaxed text-slate-600">{origKbliInfo.deskripsi}</p>
-                    )}
-                  </div>
-                )}
+                <KbliInfoBox key={`${detailDraft.id}_orig`} info={origKbliInfo} tone="slate" />
               </div>
 
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
@@ -432,16 +469,7 @@ export default function ExportPage() {
                 <div className="mt-0.5 font-mono text-[11px] text-emerald-700">
                   Nilai mentah tertulis: {String(detailDraft.nilai_usulan ?? "")}
                 </div>
-                {newKbliInfo && (
-                  <div className="mt-2 space-y-1 rounded-lg border border-emerald-200/80 bg-white/85 p-2.5 text-[11px] text-emerald-950">
-                    <div className="font-semibold text-emerald-900">
-                      Kat. {newKbliInfo.kategori} — {newKbliInfo.judul}
-                    </div>
-                    {newKbliInfo.deskripsi && (
-                      <p className="leading-relaxed text-emerald-900/80">{newKbliInfo.deskripsi}</p>
-                    )}
-                  </div>
-                )}
+                <KbliInfoBox key={`${detailDraft.id}_new`} info={newKbliInfo} tone="emerald" />
               </div>
             </div>
 
