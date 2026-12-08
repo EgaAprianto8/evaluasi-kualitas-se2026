@@ -1271,20 +1271,55 @@ export async function getVerifiedTeamActorDb(rawName) {
   return res.rows[0]?.name || "";
 }
 
-/** Lists shared team account holders stored in Neon Postgres. */
-export async function listTeamActorsDb() {
-  await ensureDbSchema();
-  const res = await query(
-    `SELECT name, created_at, last_active_at
-     FROM team_actors
-     WHERE satker = $1
-     ORDER BY LOWER(name) ASC, created_at ASC`,
+/** Returns per-table work usage counts for an actor so worked accounts cannot be deleted. */
+async function getActorWorkUsageDb(clientOrQuery, name) {
+  const exec = (sql, params) =>
+    typeof clientOrQuery?.query === "function" ? clientOrQuery.query(sql, params) : query(sql, params);
+  const res = await exec(
+    `SELECT
+       (SELECT COUNT(*)::int FROM kbli_decisions WHERE satker = $1 AND LOWER(updated_by_name) = LOWER($2)) AS kbli_count,
+       (SELECT COUNT(*)::int FROM konfirmasi_drafts WHERE satker = $1 AND LOWER(updated_by_name) = LOWER($2)) AS konf_count,
+       (SELECT COUNT(*)::int FROM ekstrim_decisions WHERE satker = $1 AND LOWER(updated_by_name) = LOWER($2)) AS ekstrim_count,
+       (SELECT COUNT(*)::int FROM ipas_drafts WHERE satker = $1 AND (LOWER(created_by_name) = LOWER($2) OR LOWER(nama) = LOWER($2))) AS ipas_count,
+       (SELECT COUNT(*)::int FROM ipas_result_files WHERE satker = $1 AND LOWER(uploaded_by_name) = LOWER($2)) AS ipas_file_count,
+       (SELECT COUNT(*)::int FROM source_sync_status WHERE satker = $1 AND LOWER(synced_by_name) = LOWER($2)) AS source_count`,
+    [SATKER_CODE, name]
+  );
+  const row = res.rows[0] || {};
+  const kbli = Number(row.kbli_count || 0);
+  const konf = Number(row.konf_count || 0);
+  const ekstrim = Number(row.ekstrim_count || 0);
+  const ipas = Number(row.ipas_count || 0);
+  const ipasFiles = Number(row.ipas_file_count || 0);
+  const sources = Number(row.source_count || 0);
+  const total = kbli + konf + ekstrim + ipas + ipasFiles + sources;
+  return { kbli, konf, ekstrim, ipas, ipasFiles, sources, total, hasWork: total > 0 };
+}
+
+/** Lists shared team account holders stored in Neon Postgres with work-usage flags. */
+export async function listTeamActorsDb(client = null) {
+  if (!client) await ensureDbSchema();
+  const exec = client ? (sql, params) => client.query(sql, params) : query;
+  const res = await exec(
+    `SELECT t.name, t.created_at, t.last_active_at,
+       (
+         EXISTS (SELECT 1 FROM kbli_decisions k WHERE k.satker = t.satker AND LOWER(k.updated_by_name) = LOWER(t.name))
+         OR EXISTS (SELECT 1 FROM konfirmasi_drafts kd WHERE kd.satker = t.satker AND LOWER(kd.updated_by_name) = LOWER(t.name))
+         OR EXISTS (SELECT 1 FROM ekstrim_decisions ed WHERE ed.satker = t.satker AND LOWER(ed.updated_by_name) = LOWER(t.name))
+         OR EXISTS (SELECT 1 FROM ipas_drafts ip WHERE ip.satker = t.satker AND (LOWER(ip.created_by_name) = LOWER(t.name) OR LOWER(ip.nama) = LOWER(t.name)))
+         OR EXISTS (SELECT 1 FROM ipas_result_files ir WHERE ir.satker = t.satker AND LOWER(ir.uploaded_by_name) = LOWER(t.name))
+         OR EXISTS (SELECT 1 FROM source_sync_status ss WHERE ss.satker = t.satker AND LOWER(ss.synced_by_name) = LOWER(t.name))
+       ) AS has_work
+     FROM team_actors t
+     WHERE t.satker = $1
+     ORDER BY LOWER(t.name) ASC, t.created_at ASC`,
     [SATKER_CODE]
   );
   return res.rows.map((r) => ({
     name: r.name,
     created_at: toIsoOrNull(r.created_at),
     last_active_at: toIsoOrNull(r.last_active_at),
+    has_work: Boolean(r.has_work),
   }));
 }
 
@@ -1329,7 +1364,7 @@ export async function addOrSelectTeamActorDb(
   return { actor: canonicalName, team_actors: teamActors };
 }
 
-/** Removes ONLY the requesting actor's own account entry from the shared registry in Neon Postgres. */
+/** Removes ONLY an unused own account entry from Neon Postgres; worked accounts are protected and should use rename instead. */
 export async function deleteTeamActorDb(rawName, { requestingActor = "" } = {}) {
   await ensureDbSchema();
   const name = normalizeTeamActorInput(rawName);
@@ -1341,12 +1376,128 @@ export async function deleteTeamActorDb(rawName, { requestingActor = "" } = {}) 
       "Pemegang akun tidak diizinkan menghapus atau memodifikasi akun pemegang akun lain."
     );
   }
-  const res = await query(
-    `DELETE FROM team_actors
-     WHERE satker = $1 AND LOWER(name) = LOWER($2)`,
-    [SATKER_CODE, name]
-  );
-  return { deleted: res.rowCount > 0, team_actors: await listTeamActorsDb() };
+
+  return withTransaction(async (client) => {
+    const usage = await getActorWorkUsageDb(client, name);
+    if (usage.hasWork) {
+      throw httpError(
+        409,
+        `Akun "${name}" tidak dapat dihapus karena sudah memiliki riwayat pengerjaan data (${usage.total} item). Gunakan fitur Ganti Nama jika ingin mengubah nama.`
+      );
+    }
+    const res = await client.query(
+      `DELETE FROM team_actors
+       WHERE satker = $1 AND LOWER(name) = LOWER($2)`,
+      [SATKER_CODE, name]
+    );
+    const teamActors = await listTeamActorsDb(client);
+    return { deleted: res.rowCount > 0, team_actors: teamActors };
+  });
+}
+
+/** Renames the requesting actor's own account and migrates all work attribution & ownership locks atomically. */
+export async function renameTeamActorDb(rawOldName, rawNewName, { requestingActor = "" } = {}) {
+  await ensureDbSchema();
+  const oldName = normalizeTeamActorInput(rawOldName);
+  const newName = normalizeTeamActorInput(rawNewName);
+  const requester = normalizeTeamActorInput(requestingActor);
+
+  if (!oldName || !requester || !isSameActor(requester, oldName)) {
+    throw httpError(
+      403,
+      "Anda hanya dapat mengganti nama akun Anda sendiri."
+    );
+  }
+  if (newName.length < 2) {
+    throw httpError(400, "Nama pemegang akun baru minimal 2 huruf.");
+  }
+  if (newName.toLowerCase() === DEFAULT_ACTOR_NAME.toLowerCase()) {
+    throw httpError(400, `Nama "${DEFAULT_ACTOR_NAME}" dicadangkan oleh sistem.`);
+  }
+
+  return withTransaction(async (client) => {
+    const oldRes = await client.query(
+      `SELECT name FROM team_actors WHERE satker = $1 AND LOWER(name) = LOWER($2) LIMIT 1 FOR UPDATE`,
+      [SATKER_CODE, oldName]
+    );
+    if (oldRes.rowCount === 0) {
+      throw httpError(404, `Akun "${oldName}" tidak ditemukan di daftar tim.`);
+    }
+    const canonicalOld = oldRes.rows[0].name;
+
+    if (canonicalOld === newName) {
+      return {
+        actor: canonicalOld,
+        old_name: canonicalOld,
+        team_actors: await listTeamActorsDb(client),
+      };
+    }
+
+    const dupRes = await client.query(
+      `SELECT name FROM team_actors WHERE satker = $1 AND LOWER(name) = LOWER($2) AND LOWER(name) <> LOWER($3) LIMIT 1`,
+      [SATKER_CODE, newName, canonicalOld]
+    );
+    if (dupRes.rowCount > 0) {
+      throw httpError(
+        409,
+        `Nama pemegang akun "${dupRes.rows[0].name}" sudah digunakan oleh anggota tim lain.`
+      );
+    }
+
+    await client.query(
+      `UPDATE team_actors SET name = $1, last_active_at = NOW() WHERE satker = $2 AND LOWER(name) = LOWER($3)`,
+      [newName, SATKER_CODE, canonicalOld]
+    );
+
+    await client.query(
+      `UPDATE kbli_decisions SET updated_by_name = $1 WHERE satker = $2 AND LOWER(updated_by_name) = LOWER($3)`,
+      [newName, SATKER_CODE, canonicalOld]
+    );
+    await client.query(
+      `UPDATE konfirmasi_drafts SET updated_by_name = $1 WHERE satker = $2 AND LOWER(updated_by_name) = LOWER($3)`,
+      [newName, SATKER_CODE, canonicalOld]
+    );
+    await client.query(
+      `UPDATE ekstrim_decisions SET updated_by_name = $1 WHERE satker = $2 AND LOWER(updated_by_name) = LOWER($3)`,
+      [newName, SATKER_CODE, canonicalOld]
+    );
+    await client.query(
+      `UPDATE ipas_drafts
+       SET created_by_name = $1,
+           nama = CASE WHEN LOWER(nama) = LOWER($3) THEN $1 ELSE nama END
+       WHERE satker = $2 AND (LOWER(created_by_name) = LOWER($3) OR LOWER(nama) = LOWER($3))`,
+      [newName, SATKER_CODE, canonicalOld]
+    );
+    await client.query(
+      `UPDATE ipas_result_files SET uploaded_by_name = $1 WHERE satker = $2 AND LOWER(uploaded_by_name) = LOWER($3)`,
+      [newName, SATKER_CODE, canonicalOld]
+    );
+    await client.query(
+      `UPDATE source_files SET synced_by_name = $1 WHERE satker = $2 AND LOWER(synced_by_name) = LOWER($3)`,
+      [newName, SATKER_CODE, canonicalOld]
+    );
+    await client.query(
+      `UPDATE source_sync_status SET synced_by_name = $1 WHERE satker = $2 AND LOWER(synced_by_name) = LOWER($3)`,
+      [newName, SATKER_CODE, canonicalOld]
+    );
+    await client.query(
+      `UPDATE sync_logs SET actor_name = $1 WHERE satker = $2 AND LOWER(actor_name) = LOWER($3)`,
+      [newName, SATKER_CODE, canonicalOld]
+    );
+
+    await appendSyncLog(client, {
+      actionType: "workspace",
+      summary: `Ganti nama pemegang akun: ${canonicalOld} → ${newName}`,
+      actorName: newName,
+    });
+
+    const teamActors = await listTeamActorsDb(client);
+    return {
+      actor: newName,
+      old_name: canonicalOld,
+      team_actors: teamActors,
+    };
+  });
 }
 
 /** Stores parsed IPAS response microdata records in Neon Postgres so all teammates see them. */

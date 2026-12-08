@@ -10,6 +10,7 @@ import {
   addOrSelectTeamActorDb,
   deleteTeamActorDb,
   listTeamActorsDb,
+  renameTeamActorDb,
 } from "@/lib/syncRepository";
 
 export const dynamic = "force-dynamic";
@@ -88,5 +89,30 @@ export async function DELETE(request) {
     return res;
   } catch (err) {
     return apiErrorResponse(err, "Gagal menghapus pemegang akun dari daftar.");
+  }
+}
+
+export async function PATCH(request) {
+  const auth = await requireApiActor();
+  if (auth.error) return auth.error;
+  try {
+    const body = await request.json().catch(() => ({}));
+    const oldName = body.old_name || auth.actor;
+    const newName = body.new_name || body.name || "";
+    const result = await renameTeamActorDb(oldName, newName, { requestingActor: auth.actor });
+    const res = NextResponse.json({
+      ok: true,
+      current_actor: result.actor,
+      ...result,
+    });
+    res.cookies.set(ACTOR_COOKIE_NAME, encodeURIComponent(result.actor), {
+      httpOnly: true,
+      sameSite: "lax",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 30,
+    });
+    return res;
+  } catch (err) {
+    return apiErrorResponse(err, "Gagal mengganti nama pemegang akun tim.");
   }
 }

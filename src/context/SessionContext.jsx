@@ -167,6 +167,37 @@ export function SessionProvider({ children }) {
     if (!nextCurrent) setActorModalOpen(true);
   }, []);
 
+  const renameTeamActor = useCallback(async (oldName, newName) => {
+    const cleanOld = String(oldName ?? "").replace(/\s+/g, " ").trim();
+    const cleanNew = String(newName ?? "").replace(/\s+/g, " ").trim();
+    if (cleanNew.length < 2) {
+      throw new Error("Nama pemegang akun baru minimal 2 huruf.");
+    }
+    const res = await apiJson("/api/sync/actors", {
+      method: "PATCH",
+      body: JSON.stringify({ old_name: cleanOld, new_name: cleanNew }),
+    });
+    setTeamActors(res.team_actors || []);
+    const nextCurrent = res.current_actor || res.actor || cleanNew;
+    setActorName(nextCurrent);
+    const stateRes = await apiJson("/api/sync/state", { method: "GET" }).catch(() => null);
+    if (stateRes) {
+      setKbliDecisions(stateRes.kbli_decisions || {});
+      setEkstrimDecisions(stateRes.ekstrim_decisions || {});
+      setKonfirmasiDrafts(stateRes.konfirmasi_drafts || []);
+      setIpasDrafts(stateRes.ipas_drafts || []);
+      setIpasResultFiles(stateRes.ipas_result_files || []);
+      setTeamActors(stateRes.team_actors || res.team_actors || []);
+      setDbStatus((prev) => ({
+        ...prev,
+        lastDecisionSync: stateRes.last_decision_sync || prev.lastDecisionSync,
+        lastSourceSync: stateRes.last_source_sync || prev.lastSourceSync,
+        syncLogs: stateRes.sync_logs || prev.syncLogs,
+      }));
+    }
+    return nextCurrent;
+  }, []);
+
   const kbliByKey = useMemo(() => {
     const m = new Map();
     for (const r of kbliData.records || []) m.set(r.row_key, r);
@@ -1635,6 +1666,7 @@ export function SessionProvider({ children }) {
         setActorModalOpen,
         selectTeamActor,
         addTeamActor,
+        renameTeamActor,
         removeTeamActor,
         refreshFromNeon,
         previewOpen,
