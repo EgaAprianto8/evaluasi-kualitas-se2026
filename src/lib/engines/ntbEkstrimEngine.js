@@ -465,15 +465,45 @@ export function simulateHealthyFix(payload, options = {}) {
   const workers = Math.max(1, Math.min(tkSug.total_tk_jk > 0 ? tkSug.total_tk_jk : 1, 50));
 
   const notes = [];
+  const noteByVar = {};
+  const setVarNotes = (keys, text) => {
+    for (const k of keys) {
+      if (text) noteByVar[k] = text;
+    }
+  };
+  const fmtIntId = (v) => new Intl.NumberFormat("id-ID").format(Math.trunc(Number(v || 0)));
+
   if (tkSug.changed) {
-    notes.push(
-      `Jumlah pekerja tidak wajar (${new Intl.NumberFormat("id-ID").format(
-        Math.trunc(parseNum(payload.total_tk_jk ?? payload.total_tk ?? 0))
-      )} orang) disarankan menjadi ${new Intl.NumberFormat("id-ID").format(tkSug.total_tk_jk)} orang.`
-    );
+    const rawTotalTk = Math.trunc(parseNum(payload.total_tk_jk ?? payload.total_tk ?? 0));
+    const totalMsg = `Jumlah pekerja tidak wajar (${fmtIntId(rawTotalTk)} orang) disarankan menjadi ${fmtIntId(
+      tkSug.total_tk_jk
+    )} orang.`;
+    notes.push(totalMsg);
+    noteByVar.tk_total = totalMsg;
+    noteByVar.tk_laki = `Jumlah pekerja laki-laki disesuaikan (dari ${fmtIntId(
+      payload.tk_laki
+    )} orang menjadi ${fmtIntId(tkSug.tk_laki)} orang) agar wajar sesuai skala usaha.`;
+    noteByVar.tk_pr = `Jumlah pekerja perempuan disesuaikan (dari ${fmtIntId(
+      payload.tk_pr
+    )} orang menjadi ${fmtIntId(tkSug.tk_pr)} orang) agar wajar sesuai skala usaha.`;
   }
   if (hasSpam9) {
     notes.push("Nilai tidak valid (angka 9 berulang) dibersihkan ke 0 sebelum penghitungan.");
+    const spamVarMap = {
+      pendapatan_utama_tahun: "pendapatan_utama",
+      pendapatan_lain_tahun: "pendapatan_lain",
+      biaya_upah_tahun: "upah",
+      biaya_produksi_tahun: "biaya_produksi",
+      biaya_pembelian_tahun: "biaya_pembelian",
+      biaya_operasional_tahun: "operasional",
+      biaya_non_operasional_tahun: "non_operasional",
+      total_aset_tahun: "total_aset",
+    };
+    for (const [field, vk] of Object.entries(spamVarMap)) {
+      if (isSpam9(payload[field])) {
+        noteByVar[vk] = "Nilai tidak valid (angka 9 berulang) dibersihkan dan disesuaikan ke nilai wajar usaha.";
+      }
+    }
   }
 
   if (isMbg) {
@@ -487,10 +517,15 @@ export function simulateHealthyFix(payload, options = {}) {
         targetPend = Math.round(totPeng * 1.175);
       }
       omzet = Math.max(0, targetPend - Math.round(pendLain));
-      notes.push("Aturan Anomali #4 (MBG 56290): Pendapatan Utama disesuaikan ke rasio 115%–120% dengan biaya & aset tetap asli.");
+      const mbgMsg =
+        "Aturan Anomali #4 (MBG 56290): Pendapatan Utama disesuaikan ke rasio 115%–120% dengan biaya & aset tetap asli.";
+      notes.push(mbgMsg);
+      noteByVar.pendapatan_utama = mbgMsg;
     } else if (omzet <= 0) {
       omzet = roundTo50k(workers * 6000000);
-      notes.push("Pendapatan MBG diperkirakan dari jumlah pekerja karena pengeluaran masih kosong.");
+      const mbgEstMsg = "Pendapatan utama MBG diperkirakan dari jumlah pekerja karena pengeluaran masih kosong.";
+      notes.push(mbgEstMsg);
+      noteByVar.pendapatan_utama = mbgEstMsg;
     }
   } else {
     const ref = NTB_RATIO_RANGES[kat] || NTB_RATIO_RANGES.G;
@@ -501,36 +536,48 @@ export function simulateHealthyFix(payload, options = {}) {
     // Tahap 1: Swap Pendapatan Utama vs Pendapatan Lainnya
     if ((omzet === 0 && pendLain > 0) || (omzet > 0 && pendLain > 0 && omzet < pendLain)) {
       [omzet, pendLain] = [pendLain, omzet];
-      notes.push("Pos Pendapatan Utama dan Pendapatan Lainnya ditukar agar pendapatan utama dominan.");
+      const msg = "Pos Pendapatan Utama dan Pendapatan Lainnya ditukar agar pendapatan utama dominan.";
+      notes.push(msg);
+      setVarNotes(["pendapatan_utama", "pendapatan_lain"], msg);
     }
 
     // Tahap 1B: Swap Pembelian vs Produksi (Khusus G) & pembersihan 26.c pada Non-G
     if (kat === "G") {
       if ((beli === 0 && prod > 0) || (prod > 0 && beli > 0 && prod > beli)) {
         [prod, beli] = [beli, prod];
-        notes.push("Pos Biaya Pembelian dan Biaya Produksi ditukar sesuai usaha perdagangan.");
+        const msg = "Pos Biaya Pembelian dan Biaya Produksi ditukar sesuai usaha perdagangan.";
+        notes.push(msg);
+        setVarNotes(["biaya_produksi", "biaya_pembelian"], msg);
       }
     } else if (beli > 0) {
       if (prod === 0) {
         prod = beli;
         beli = 0;
-        notes.push("Biaya pembelian (khusus perdagangan) dipindahkan ke Biaya Produksi sesuai sektor.");
+        const msg = "Biaya pembelian (khusus perdagangan) dipindahkan ke Biaya Produksi sesuai sektor.";
+        notes.push(msg);
+        setVarNotes(["biaya_produksi", "biaya_pembelian"], msg);
       } else {
         beli = 0;
-        notes.push("Biaya pembelian ganda (26.c khusus kategori G) dibersihkan pada sektor non-perdagangan.");
+        const msg = "Biaya pembelian ganda (R26c khusus kategori G) dibersihkan menjadi Rp 0 pada sektor non-perdagangan.";
+        notes.push(msg);
+        noteByVar.biaya_pembelian = msg;
       }
     }
 
     // Tahap 1C: Swap Operasional vs Non-Operasional
     if ((ops === 0 && nonOps > 0) || (ops > 0 && nonOps > 0 && ops < nonOps)) {
       [ops, nonOps] = [nonOps, ops];
-      notes.push("Pos Biaya Operasional dan Non-Operasional ditukar agar biaya operasional lebih besar.");
+      const msg = "Pos Biaya Operasional dan Non-Operasional ditukar agar biaya operasional lebih besar.";
+      notes.push(msg);
+      setVarNotes(["operasional", "non_operasional"], msg);
     }
 
     // Aturan Pekerja = 0 => Upah wajib = 0 (Tahap 4 FASIH Ratio)
     if (explicitZeroWorkers && upah > 0) {
       upah = 0;
-      notes.push("Upah dan gaji disesuaikan menjadi Rp 0 karena jumlah pekerja bernilai 0.");
+      const msg = "Upah dan gaji disesuaikan menjadi Rp 0 karena jumlah pekerja bernilai 0.";
+      notes.push(msg);
+      noteByVar.upah = msg;
     }
 
     // Snapshot awal untuk aturan kategori khusus (N, S, L, T, J, H, C16*)
@@ -544,7 +591,9 @@ export function simulateHealthyFix(payload, options = {}) {
     // Tahap COGS awal (Khusus G)
     if (kat === "G" && omzet > 0 && (beli / omzet < 0.55 || beli / omzet > 0.9)) {
       beli = roundTo50k(omzet * 0.715);
-      notes.push("Biaya pembelian barang dagangan disesuaikan ke porsi wajar (COGS 55%–90%).");
+      const msg = "Biaya pembelian barang dagangan disesuaikan ke porsi wajar (COGS 55%–90%).";
+      notes.push(msg);
+      noteByVar.biaya_pembelian = msg;
     }
 
     // Pre-estimasi upah proporsional (hanya untuk unit Mikro/UMK non-khusus)
@@ -570,6 +619,11 @@ export function simulateHealthyFix(payload, options = {}) {
       }
       prod = genAntara;
       notes.push("Pendapatan dan biaya diestimasi proporsional berdasarkan jumlah pekerja karena keduanya masih 0.");
+      noteByVar.pendapatan_utama = "Pendapatan utama diestimasi berdasarkan skala pekerja karena masih Rp 0.";
+      noteByVar.biaya_produksi = "Biaya produksi diestimasi proporsional mengikuti rasio NTB sektor karena masih Rp 0.";
+      if (kat === "G") {
+        noteByVar.biaya_pembelian = "Biaya pembelian barang dagangan diestimasi sesuai porsi wajar perdagangan (COGS ~71,5%).";
+      }
     } else if (isPendKosong && !isPengKosong) {
       const outFromRatio =
         biayaAntara > 0
@@ -578,23 +632,32 @@ export function simulateHealthyFix(payload, options = {}) {
       if (kat === "G") {
         omzet = roundTo50k(outFromRatio / 0.285);
         beli = roundTo50k(omzet * 0.715);
+        noteByVar.biaya_pembelian = "Biaya pembelian barang dagangan disesuaikan proporsional dengan pendapatan usaha perdagangan.";
       } else {
         omzet = roundTo50k(outFromRatio);
       }
       if (biayaAntara === 0) {
         const curOutB = kat === "G" ? Math.max(50000, omzet - beli) : Math.max(50000, omzet);
         prod = roundTo50k(curOutB * (1 - targetRatioNTB));
+        noteByVar.biaya_produksi = "Biaya produksi diperkirakan mengikuti acuan rasio biaya antara dan NTB sektor.";
       }
-      notes.push("Pendapatan utama dihitung ulang dari struktur biaya agar NTB bernilai wajar.");
+      const msg = "Pendapatan utama dihitung ulang dari struktur biaya agar NTB bernilai wajar.";
+      notes.push(msg);
+      noteByVar.pendapatan_utama = msg;
     } else if (!isPendKosong && isPengKosong && !preserveSpecial) {
       if (kat === "G") {
-        if (beli === 0) beli = roundTo50k(omzet * 0.7);
+        if (beli === 0) {
+          beli = roundTo50k(omzet * 0.7);
+          noteByVar.biaya_pembelian = "Biaya pembelian barang dagangan diperkirakan mengikuti omzet perdagangan (COGS ~70%).";
+        }
         const curOutC = Math.max(50000, omzet - beli);
         prod = roundTo50k(curOutC * (1 - targetRatioNTB));
       } else {
         prod = roundTo50k(Math.max(50000, omzet) * (1 - targetRatioNTB));
       }
-      notes.push("Biaya usaha diperkirakan mengikuti omzet dan acuan rasio NTB sektor.");
+      const msg = "Biaya usaha diperkirakan mengikuti omzet dan acuan rasio NTB sektor.";
+      notes.push(msg);
+      noteByVar.biaya_produksi = "Biaya produksi diperkirakan mengikuti omzet dan acuan rasio NTB sektor.";
     } else if (!preserveSpecial) {
       const curOut = kat === "G" ? Math.max(0, omzet - beli) : Math.max(0, omzet);
       const curNtb = curOut - biayaAntara;
@@ -611,18 +674,23 @@ export function simulateHealthyFix(payload, options = {}) {
           const marginAvail = omzet + pendLain - totPengEval;
           if (extraNeed > 0 && marginAvail > extraNeed + 100000) {
             prod += extraNeed;
-            notes.push("Biaya produksi diseimbangkan agar rasio NTB/Output tidak melampaui batas wajar sektor.");
+            const msg = "Biaya produksi diseimbangkan agar rasio NTB/Output tidak melampaui batas wajar sektor.";
+            notes.push(msg);
+            noteByVar.biaya_produksi = msg;
           } else {
             const targetOutFix = Math.max(curOut, roundTo50k((evalUpah + nonOps - pendLain + 250000) / Math.max(0.1, targetRatioNTB)));
             if (kat === "G") {
               omzet = roundTo50k(targetOutFix / 0.285);
               beli = roundTo50k(omzet * 0.715);
+              noteByVar.biaya_pembelian = "Biaya pembelian barang dagangan diseimbangkan mengikuti omzet dan porsi COGS wajar perdagangan.";
             } else {
               omzet = targetOutFix;
             }
             const newOut = kat === "G" ? Math.max(50000, omzet - beli) : Math.max(50000, omzet);
             prod = Math.max(0, roundTo50k(newOut * (1 - targetRatioNTB)) - ops);
             notes.push("Pendapatan dan biaya diseimbangkan mengikuti rasio NTB sektor serta laba positif.");
+            noteByVar.pendapatan_utama = "Pendapatan utama disesuaikan agar selisih output/NTB berada di rentang sektor dan laba positif.";
+            noteByVar.biaya_produksi = "Biaya produksi disesuaikan agar rasio biaya antara dan NTB/Output sesuai acuan sektor.";
           }
         } else {
           // Cabang 1 (Prioritas Omzet) & Cabang 2 (Failsafe Pengeluaran / Surplus)
@@ -649,6 +717,11 @@ export function simulateHealthyFix(payload, options = {}) {
               prod += Math.min(extra, roundTo50k(maxExtra));
             }
             notes.push("Pendapatan disesuaikan dari biaya usaha agar NTB bernilai positif dan sesuai rentang sektor.");
+            noteByVar.pendapatan_utama = "Pendapatan utama disesuaikan dari struktur biaya agar NTB positif dan sesuai rentang sektor.";
+            if (kat === "G") {
+              noteByVar.biaya_pembelian = "Biaya pembelian barang dagangan disesuaikan mengikuti omzet baru dan porsi COGS wajar.";
+            }
+            noteByVar.biaya_produksi = "Biaya produksi disesuaikan agar proporsi biaya antara terhadap output sesuai acuan sektor.";
           } else {
             // Cabang 2: pertahankan omzet (atau naikkan minimal menutup fixed cost) dan sesuaikan pengeluaran antara
             const minSafeOut = Math.max(
@@ -670,9 +743,15 @@ export function simulateHealthyFix(payload, options = {}) {
             const targetAntaraC2 = roundTo50k(outC2 * (1 - targetRatioNTB));
             if (ops > targetAntaraC2) {
               ops = roundTo50k(targetAntaraC2 * 0.2);
+              noteByVar.operasional = "Biaya operasional diturunkan proporsional agar total biaya antara tidak melebihi batas wajar.";
             }
             prod = Math.max(0, targetAntaraC2 - ops);
             notes.push("Struktur pendapatan dan biaya antara diseimbangkan agar NTB sesuai sektor tanpa defisit.");
+            noteByVar.pendapatan_utama = "Pendapatan utama disesuaikan agar menutup biaya tetap dan menghasilkan NTB positif.";
+            if (kat === "G") {
+              noteByVar.biaya_pembelian = "Biaya pembelian barang dagangan disesuaikan ke porsi wajar perdagangan (COGS ~70%).";
+            }
+            noteByVar.biaya_produksi = "Biaya produksi diseimbangkan agar rasio NTB/Output berada di rentang acuan sektor tanpa defisit.";
           }
         }
       }
@@ -686,12 +765,20 @@ export function simulateHealthyFix(payload, options = {}) {
       const denom = Math.max(0.1, targetRatioNTB * (kat === "G" ? 0.3 : 1));
       const safeOmzet = roundTo50k(Math.max(omzet, (evalUpah + nonOps - pendLain + 250000) / denom));
       omzet = Math.max(omzet, safeOmzet);
-      if (kat === "G") beli = roundTo50k(omzet * 0.7);
+      if (kat === "G") {
+        beli = roundTo50k(omzet * 0.7);
+        noteByVar.biaya_pembelian = "Biaya pembelian barang dagangan disesuaikan mengikuti omzet agar usaha tetap surplus.";
+      }
       const safeOut = kat === "G" ? Math.max(50000, omzet - beli) : Math.max(50000, omzet);
       const targetAntara = roundTo50k(safeOut * (1 - targetRatioNTB));
-      if (ops > targetAntara) ops = roundTo50k(targetAntara * 0.2);
+      if (ops > targetAntara) {
+        ops = roundTo50k(targetAntara * 0.2);
+        noteByVar.operasional = "Biaya operasional disesuaikan proporsional untuk menjaga surplus laba bersih.";
+      }
       prod = Math.max(0, targetAntara - ops);
       notes.push("Omzet dan biaya disesuaikan proporsional untuk menjaga surplus laba bersih.");
+      noteByVar.pendapatan_utama = "Pendapatan utama disesuaikan proporsional untuk menjaga surplus laba bersih dan NTB positif.";
+      noteByVar.biaya_produksi = "Biaya produksi disesuaikan proporsional mengikuti rasio biaya antara sektor dan laba bersih.";
     }
 
     // Tahap 3: Output / Total Aset (20% - 40%) khusus Mikro/UMK non-khusus dan tanpa penggelembungan ekstrim
@@ -700,7 +787,9 @@ export function simulateHealthyFix(payload, options = {}) {
     const skipAssetRule = preserveSpecial || effectiveLarge;
     totAset = rebalanceAssets(finalOut, totAset, skipAssetRule);
     if (totAset !== prevAset) {
-      notes.push("Perkiraan total aset disesuaikan mengikuti rasio Output/Aset (20%–40%).");
+      const asetMsg = "Perkiraan total aset disesuaikan mengikuti kewajaran rasio Output/Aset (20%–40%).";
+      notes.push(asetMsg);
+      noteByVar.total_aset = asetMsg;
     }
 
     // Tahap 4: Upah / NTB (40% - 60%) khusus unit Mikro/UMK dengan pekerja dibayar
@@ -719,19 +808,33 @@ export function simulateHealthyFix(payload, options = {}) {
           upah = targetUpah;
           const denom = Math.max(0.1, targetRatioNTB * (kat === "G" ? 0.3 : 1));
           omzet = roundTo50k(Math.max(omzet, (upah + nonOps - pendLain + 250000) / denom));
-          if (kat === "G") beli = roundTo50k(omzet * 0.7);
+          if (kat === "G") {
+            beli = roundTo50k(omzet * 0.7);
+            noteByVar.biaya_pembelian = "Biaya pembelian barang dagangan disesuaikan ulang mengikuti omzet dan kewajaran biaya upah.";
+          }
           const adjOut = kat === "G" ? Math.max(50000, omzet - beli) : Math.max(50000, omzet);
           const adjAntara = roundTo50k(adjOut * (1 - targetRatioNTB));
-          if (ops > adjAntara) ops = roundTo50k(adjAntara * 0.2);
+          if (ops > adjAntara) {
+            ops = roundTo50k(adjAntara * 0.2);
+            noteByVar.operasional = "Biaya operasional disesuaikan proporsional agar rasio biaya antara & upah seimbang.";
+          }
           prod = Math.max(0, adjAntara - ops);
           const adjNtb = Math.max(50000, adjOut - (prod + ops));
           upah = roundTo50k(adjNtb * 0.5);
+          const prevAsetT4 = totAset;
           totAset = rebalanceAssets(adjOut, totAset, skipAssetRule);
+          if (totAset !== prevAsetT4) {
+            noteByVar.total_aset = "Perkiraan total aset disesuaikan mengikuti kewajaran rasio Output/Aset (20%–40%).";
+          }
+          noteByVar.pendapatan_utama = "Pendapatan utama disesuaikan untuk mendukung kewajaran porsi upah terhadap NTB (40%–60%).";
+          noteByVar.biaya_produksi = "Biaya produksi disesuaikan agar rasio NTB/Output dan biaya upah tetap seimbang.";
         }
       } else {
         upah = targetUpah;
       }
-      notes.push("Perkiraan biaya upah disesuaikan ke porsi wajar (40%–60% NTB).");
+      const upahMsg = "Perkiraan biaya upah disesuaikan ke porsi wajar (40%–60% NTB).";
+      notes.push(upahMsg);
+      noteByVar.upah = upahMsg;
     }
 
     // Sentuhan akhir kecil bila biaya antara perlu menjaga NTB ratio persis dalam toleransi setelah pembulatan 50rb
@@ -740,7 +843,14 @@ export function simulateHealthyFix(payload, options = {}) {
     if (!preserveSpecial && endOut > 0 && (endNtb / endOut < ref.min - 0.04 || endNtb / endOut > ref.max + 0.04)) {
       const exactAntara = Math.round(endOut * (1 - targetRatioNTB));
       prod = Math.max(0, exactAntara - ops);
+      const prevAsetEnd = totAset;
       totAset = rebalanceAssets(endOut, totAset, skipAssetRule);
+      if (!noteByVar.biaya_produksi) {
+        noteByVar.biaya_produksi = "Biaya produksi disesuaikan agar rasio NTB/Output tepat berada di rentang acuan sektor.";
+      }
+      if (totAset !== prevAsetEnd) {
+        noteByVar.total_aset = "Perkiraan total aset disesuaikan mengikuti kewajaran rasio Output/Aset (20%–40%).";
+      }
     }
     void preCheckOut;
   }
@@ -776,6 +886,7 @@ export function simulateHealthyFix(payload, options = {}) {
   };
   simulated.audit = auditBusinessMetrics(simulated, { forceFull });
   simulated.notes = notes;
+  simulated.note_by_var = noteByVar;
   return simulated;
 }
 
@@ -797,6 +908,195 @@ export function getChangedSuggestionVars(orig = {}, sim = null) {
   return mapping
     .filter(([, field]) => Math.round(Number(orig[field] || 0)) !== Math.round(Number(sim[field] || 0)))
     .map(([vk]) => vk);
+}
+
+/** Maps a Konfirmasi Data questionnaire variable label (UMKM/UB) to canonical simulation key. */
+export function resolveEkstrimVarKeyFromLabel(variabel = "") {
+  const v = String(variabel || "").toLowerCase();
+  if (!v) return "";
+  if (v.includes("r24a1") || v.includes("r20a") || v.includes("pekerja laki")) return "tk_laki";
+  if (v.includes("r24b1") || v.includes("r20b") || v.includes("pekerja perempuan")) return "tk_pr";
+  if (v.includes("r24c1") || v.includes("r20c") || v.includes("total pekerja")) return "tk_total";
+  if (v.includes("r26a") || v.includes("r22a") || v.includes("upah dan gaji")) return "upah";
+  if (v.includes("r26b") || v.includes("r22b") || v.includes("biaya produksi")) return "biaya_produksi";
+  if (v.includes("r26c") || v.includes("r22c") || v.includes("pembelian barang")) return "biaya_pembelian";
+  if (v.includes("r26e") || v.includes("r22e") || v.includes("nonoperasional")) return "non_operasional";
+  if (v.includes("r26d") || v.includes("r22d") || v.includes("biaya operasional")) return "operasional";
+  if (v.includes("r26f") || v.includes("r22f") || v.includes("total pengeluaran")) return "total_pengeluaran";
+  if (v.includes("r27a") || v.includes("r23a") || v.includes("nilai produksi/penjualan/pendapatan barang")) return "pendapatan_utama";
+  if (v.includes("r27b") || v.includes("r23b") || v.includes("pendapatan lainnya")) return "pendapatan_lain";
+  if (v.includes("r27c") || v.includes("r23c") || v.includes("total nilai produksi")) return "total_pendapatan";
+  if (v.includes("r28a") || v.includes("r24a") || v.includes("tanah dan bangunan")) return "aset_tanah";
+  if (v.includes("r28b") || v.includes("r24b") || v.includes("selain tanah")) return "aset_lain";
+  if (v.includes("r28c") || v.includes("r24c") || v.includes("total aset")) return "total_aset";
+  if (v.includes("r13g") || v.includes("r9g") || v.includes("kode kbli")) return "kbli";
+  if (v.includes("r13h") || v.includes("r9h") || v.includes("kategori lapangan usaha")) return "kategori";
+  return "";
+}
+
+const WORKER_VAR_KEYS = new Set(["tk_laki", "tk_pr", "tk_total"]);
+
+function hasWrongVariableLeak(vk = "", text = "") {
+  const lower = String(text || "").toLowerCase().trim();
+  if (!lower) return true;
+  if (/^penyesuaian (kewajaran data usaha|data usaha skala besar \(ub\))\.?$/i.test(lower)) return true;
+
+  const isWorkerCountNote =
+    lower.includes("jumlah pekerja tidak wajar") ||
+    /\(\s*[\d.,]+\s*orang\s*\)\s*disarankan menjadi/i.test(lower);
+  if (isWorkerCountNote && !WORKER_VAR_KEYS.has(vk)) return true;
+
+  const isAssetRatioNote = lower.includes("output/aset") || lower.includes("total aset");
+  if (isAssetRatioNote && !["total_aset", "aset_tanah", "aset_lain"].includes(vk)) return true;
+
+  const isUpahNote = lower.includes("biaya upah") || lower.includes("40%–60% ntb") || lower.includes("40%-60% ntb");
+  if (isUpahNote && vk !== "upah") return true;
+
+  const isCogsNote = lower.includes("cogs") || lower.includes("26.c") || lower.includes("26c") || lower.includes("pembelian barang dagangan");
+  if (isCogsNote && vk !== "biaya_pembelian" && vk !== "biaya_produksi") return true;
+
+  return false;
+}
+
+/** Detects whether a Kolom M description is missing, generic boilerplate, or clearly mismatched to its variable. */
+export function isKonfirmasiDeskripsiMismatch(variabelOrKey = "", deskripsi = "") {
+  const resolved = resolveEkstrimVarKeyFromLabel(variabelOrKey);
+  const vk = resolved || variabelOrKey;
+  const text = String(deskripsi || "").replace(/^#DC_\d{2}:\s*/i, "").trim();
+  if (hasWrongVariableLeak(vk, text)) return true;
+
+  const lower = text.toLowerCase();
+  if (vk === "total_aset" && !lower.includes("aset") && !lower.includes("angka 9")) return true;
+  if (vk === "upah" && !lower.includes("upah") && !lower.includes("gaji") && !lower.includes("angka 9")) return true;
+  if (vk === "biaya_pembelian" && !lower.includes("pembelian") && !lower.includes("cogs") && !lower.includes("26.c") && !lower.includes("26c") && !lower.includes("angka 9")) return true;
+  if (vk === "biaya_produksi" && !lower.includes("produksi") && !lower.includes("biaya") && !lower.includes("angka 9")) return true;
+  if (vk === "pendapatan_utama" && !lower.includes("pendapatan") && !lower.includes("omzet") && !lower.includes("angka 9")) return true;
+  if (vk === "operasional" && !lower.includes("operasional") && !lower.includes("biaya") && !lower.includes("angka 9")) return true;
+  if (vk === "non_operasional" && !lower.includes("non-operasional") && !lower.includes("nonoperasional") && !lower.includes("angka 9")) return true;
+  if (WORKER_VAR_KEYS.has(vk) && !lower.includes("pekerja") && !lower.includes("orang")) return true;
+
+  return false;
+}
+
+/**
+ * Generates a strictly variable-relevant Kolom M ("Deskripsi Usulan") string for Konfirmasi Data rows.
+ * Prevents single summary notes (e.g., abnormal worker count) from leaking onto unrelated financial rows.
+ */
+export function buildEkstrimVariableDeskripsi({
+  varKey = "",
+  variabel = "",
+  origRec = {},
+  sim = null,
+  origVal = null,
+  nextVal = null,
+  customNote = "",
+} = {}) {
+  const vk = varKey || resolveEkstrimVarKeyFromLabel(variabel);
+  const kat = normalizeCategory(origRec?.kategori || sim?.kategori);
+  const fmtInt = (v) => new Intl.NumberFormat("id-ID").format(Math.trunc(Number(v || 0)));
+  const fmtMoney = (v) => `Rp ${new Intl.NumberFormat("id-ID").format(Math.round(Number(v || 0)))}`;
+  const hasNumOrig = origVal !== null && origVal !== undefined && origVal !== "" && Number.isFinite(Number(origVal));
+  const hasNumNext = nextVal !== null && nextVal !== undefined && nextVal !== "" && Number.isFinite(Number(nextVal));
+  const nOrig = hasNumOrig ? Math.round(Number(origVal)) : null;
+  const nNext = hasNumNext ? Math.round(Number(nextVal)) : null;
+  const cleanedCustom = String(customNote || "").replace(/^#DC_\d{2}:\s*/i, "").trim();
+
+  let baseDesc = "";
+  const simNote = sim?.note_by_var?.[vk];
+  if (simNote && !isKonfirmasiDeskripsiMismatch(vk || variabel, simNote)) {
+    baseDesc = simNote;
+  } else if (vk === "tk_total") {
+    if (nOrig !== null && nNext !== null && (nOrig >= 100 || isSpam9(nOrig))) {
+      baseDesc = `Jumlah pekerja tidak wajar (${fmtInt(nOrig)} orang) disarankan menjadi ${fmtInt(nNext)} orang.`;
+    } else if (nNext !== null) {
+      baseDesc = `Penyesuaian total pekerja menjadi ${fmtInt(nNext)} orang agar sesuai jumlah pekerja laki-laki dan perempuan.`;
+    } else {
+      baseDesc = "Penyesuaian total pekerja agar wajar sesuai skala usaha.";
+    }
+  } else if (vk === "tk_laki") {
+    baseDesc =
+      nOrig !== null && nNext !== null
+        ? `Jumlah pekerja laki-laki disesuaikan (dari ${fmtInt(nOrig)} orang menjadi ${fmtInt(nNext)} orang) agar wajar sesuai skala usaha.`
+        : "Penyesuaian jumlah pekerja laki-laki agar wajar sesuai skala usaha.";
+  } else if (vk === "tk_pr") {
+    baseDesc =
+      nOrig !== null && nNext !== null
+        ? `Jumlah pekerja perempuan disesuaikan (dari ${fmtInt(nOrig)} orang menjadi ${fmtInt(nNext)} orang) agar wajar sesuai skala usaha.`
+        : "Penyesuaian jumlah pekerja perempuan agar wajar sesuai skala usaha.";
+  } else if (vk === "pendapatan_utama") {
+    baseDesc =
+      nOrig !== null && nNext !== null
+        ? `Penyesuaian pendapatan utama usaha (dari ${fmtMoney(nOrig)} menjadi ${fmtMoney(nNext)}) agar NTB bernilai positif dan sesuai rentang kewajaran sektor.`
+        : "Penyesuaian pendapatan utama usaha agar NTB bernilai positif dan sesuai rentang kewajaran sektor.";
+  } else if (vk === "pendapatan_lain") {
+    baseDesc =
+      nOrig !== null && nNext !== null
+        ? `Penyesuaian pendapatan lainnya (dari ${fmtMoney(nOrig)} menjadi ${fmtMoney(nNext)}) agar struktur pendapatan utama dan lainnya proporsional.`
+        : "Penyesuaian pendapatan lainnya agar struktur pendapatan usaha proporsional.";
+  } else if (vk === "total_pendapatan") {
+    baseDesc =
+      nNext !== null
+        ? `Penyesuaian total pendapatan usaha menjadi ${fmtMoney(nNext)} mengikuti penjumlahan pendapatan utama dan pendapatan lainnya.`
+        : "Penyesuaian total pendapatan usaha mengikuti penjumlahan rincian pendapatan.";
+  } else if (vk === "biaya_produksi") {
+    baseDesc =
+      nOrig !== null && nNext !== null
+        ? `Penyesuaian biaya produksi (dari ${fmtMoney(nOrig)} menjadi ${fmtMoney(nNext)}) agar proporsi biaya antara dan rasio NTB/Output sesuai acuan sektor.`
+        : "Penyesuaian biaya produksi agar proporsi biaya antara dan rasio NTB/Output sesuai acuan sektor.";
+  } else if (vk === "biaya_pembelian") {
+    if (nOrig !== null && nNext !== null && nNext === 0 && nOrig > 0 && kat && kat !== "G") {
+      baseDesc = `Biaya pembelian barang yang terjual (khusus sektor perdagangan/G) disesuaikan dari ${fmtMoney(nOrig)} menjadi Rp 0 pada sektor non-perdagangan.`;
+    } else if (kat === "G" && nOrig !== null && nNext !== null) {
+      baseDesc = `Penyesuaian biaya pembelian barang dagangan (dari ${fmtMoney(nOrig)} menjadi ${fmtMoney(nNext)}) agar porsi COGS (55%–90%) dan NTB perdagangan wajar.`;
+    } else if (nOrig !== null && nNext !== null) {
+      baseDesc = `Penyesuaian biaya pembelian barang yang terjual (dari ${fmtMoney(nOrig)} menjadi ${fmtMoney(nNext)}) agar struktur biaya dan rasio NTB/Output wajar.`;
+    } else {
+      baseDesc = "Penyesuaian biaya pembelian barang yang terjual agar struktur biaya usaha wajar.";
+    }
+  } else if (vk === "operasional") {
+    baseDesc =
+      nOrig !== null && nNext !== null
+        ? `Penyesuaian biaya operasional (dari ${fmtMoney(nOrig)} menjadi ${fmtMoney(nNext)}) agar struktur biaya antara dan operasional proporsional.`
+        : "Penyesuaian biaya operasional agar struktur biaya usaha proporsional.";
+  } else if (vk === "non_operasional") {
+    baseDesc =
+      nOrig !== null && nNext !== null
+        ? `Penyesuaian biaya nonoperasional (dari ${fmtMoney(nOrig)} menjadi ${fmtMoney(nNext)}) agar pos biaya operasional dominan dan wajar.`
+        : "Penyesuaian biaya nonoperasional agar struktur biaya usaha wajar.";
+  } else if (vk === "upah") {
+    if (nOrig !== null && nNext !== null && nNext === 0 && nOrig > 0) {
+      baseDesc = `Biaya upah dan gaji pegawai disesuaikan dari ${fmtMoney(nOrig)} menjadi Rp 0 karena usaha berpekerja 0 (tanpa upah dibayar).`;
+    } else if (nOrig !== null && nNext !== null) {
+      baseDesc = `Penyesuaian biaya upah dan gaji pegawai (dari ${fmtMoney(nOrig)} menjadi ${fmtMoney(nNext)}) mengikuti proporsi wajar terhadap NTB (40%–60%).`;
+    } else {
+      baseDesc = "Penyesuaian biaya upah dan gaji pegawai mengikuti proporsi wajar terhadap NTB (40%–60%).";
+    }
+  } else if (vk === "total_pengeluaran") {
+    baseDesc =
+      nNext !== null
+        ? `Penyesuaian total pengeluaran menjadi ${fmtMoney(nNext)} mengikuti penjumlahan komponen biaya usaha.`
+        : "Penyesuaian total pengeluaran mengikuti penjumlahan komponen biaya usaha.";
+  } else if (vk === "total_aset" || vk === "aset_tanah" || vk === "aset_lain") {
+    baseDesc =
+      nOrig !== null && nNext !== null
+        ? `Penyesuaian nilai total aset (dari ${fmtMoney(nOrig)} menjadi ${fmtMoney(nNext)}) mengikuti kewajaran rasio Output/Aset (20%–40%).`
+        : "Penyesuaian nilai aset usaha mengikuti kewajaran rasio Output/Aset (20%–40%).";
+  } else {
+    const varTitle = String(variabel || vk || "rincian usaha").trim();
+    baseDesc =
+      nOrig !== null && nNext !== null
+        ? `Penyesuaian ${varTitle} (dari ${fmtMoney(nOrig)} menjadi ${fmtMoney(nNext)}) sesuai kewajaran usaha.`
+        : `Penyesuaian ${varTitle} sesuai kewajaran data usaha.`;
+  }
+
+  if (
+    cleanedCustom &&
+    !hasWrongVariableLeak(vk, cleanedCustom) &&
+    !baseDesc.toLowerCase().includes(cleanedCustom.toLowerCase())
+  ) {
+    return `${baseDesc} Catatan: ${cleanedCustom}`;
+  }
+  return baseDesc;
 }
 
 export async function parseEkstrimWorkbook(arrayBuffer, satkerFilter = SATKER_CODE) {

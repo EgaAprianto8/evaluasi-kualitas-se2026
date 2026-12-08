@@ -3,6 +3,13 @@
 import ExcelJS from "exceljs";
 import { SATKER_NAME } from "./constants.js";
 import { normalizeCategory, normalizeKbli, routeKbliToPjkSheet, unwrapCell } from "./common.js";
+import { collectCurrentExportItems, resolveCheckMarkerOptions } from "../exportBatchUtils.js";
+import {
+  appendKbliHistorySheet,
+  appendSetorMarkerAndSummarySheets,
+  applyCheckWatermarkSheet,
+  stripExtraExportSheets,
+} from "./exportExcelMarkers.js";
 import {
   getKeywordHint,
   getMasterKbliItem,
@@ -342,10 +349,12 @@ export async function parseKbliWorkbook(arrayBuffer) {
   return { summary, records };
 }
 
-export async function exportVerifiedKbliBuffer(srcBuffer, records, decisions) {
+export async function exportVerifiedKbliBuffer(srcBuffer, records, decisions, options = {}) {
+  const mode = String(options?.mode || "PLAIN").toUpperCase();
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(srcBuffer);
 
+  stripExtraExportSheets(wb);
   const existingSheet2 = wb.getWorksheet("Sudah Diperiksa");
   if (existingSheet2) {
     wb.removeWorksheet(existingSheet2.id);
@@ -362,8 +371,12 @@ export async function exportVerifiedKbliBuffer(srcBuffer, records, decisions) {
     const katFinal = normalizeCategory(dec.kategori_final || rec.kategori_asal);
     const kbliFinal = normalizeKbli(dec.kbli_final || rec.kbli_asal);
 
-    ws.getCell(rIdx, 25).value = status;
-    ws.getCell(rIdx, 27).value = katFinal;
+    const cStatus = ws.getCell(rIdx, 25);
+    cStatus.value = status;
+    cStatus.numFmt = "@";
+    const cKat = ws.getCell(rIdx, 27);
+    cKat.value = katFinal;
+    cKat.numFmt = "@";
     const cKbli = ws.getCell(rIdx, 28);
     cKbli.value = kbliFinal;
     cKbli.numFmt = "@";
@@ -398,10 +411,31 @@ export async function exportVerifiedKbliBuffer(srcBuffer, records, decisions) {
     const dstRow = reviewedWs.getRow(outRowIdx);
 
     for (let c = 1; c <= 28; c += 1) {
-      dstRow.getCell(c).value = srcRow.getCell(c).value;
+      const val = srcRow.getCell(c).value;
+      const dstCell = dstRow.getCell(c);
+      dstCell.value = val;
+      if (typeof val === "string") dstCell.numFmt = "@";
     }
     dstRow.getCell(28).numFmt = "@";
     outRowIdx += 1;
+  }
+
+  if (mode === "CEK") {
+    const checkOpts = resolveCheckMarkerOptions({
+      fileKind: "kbli",
+      rawItems: collectCurrentExportItems({ fileKind: "kbli", kbliRecords: records, kbliDecisions: decisions }),
+      options,
+    });
+    applyCheckWatermarkSheet(wb, "kbli", checkOpts);
+  } else if (mode === "SETOR") {
+    appendSetorMarkerAndSummarySheets(wb, {
+      fileKind: "kbli",
+      batch: options.batch || {},
+      markerItems: options.markerItems || [],
+      counts: options.counts || null,
+      byActor: options.byActor || [],
+    });
+    appendKbliHistorySheet(wb, options.historyRows || []);
   }
 
   const out = await wb.xlsx.writeBuffer();

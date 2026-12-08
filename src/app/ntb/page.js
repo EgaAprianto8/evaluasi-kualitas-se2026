@@ -22,7 +22,7 @@ import { useSession } from "@/context/SessionContext";
 import { isOwnedByOtherActor } from "@/lib/syncState";
 import { NTB_RATIO_RANGES } from "@/lib/engines/constants";
 import { fmtCompactRp, fmtPct, fmtRelativeAge, fmtRp, fmtWib, NTB_FLAG_LABEL } from "@/lib/formatters";
-import { getChangedSuggestionVars } from "@/lib/engines/ntbEkstrimEngine";
+import { buildEkstrimVariableDeskripsi, getChangedSuggestionVars } from "@/lib/engines/ntbEkstrimEngine";
 import Badge from "@/components/Badge";
 import FormattedNumberInput from "@/components/FormattedNumberInput";
 import IpasRequestModal from "@/components/IpasRequestModal";
@@ -353,7 +353,8 @@ export default function NtbEkstrimPage() {
   const [activeRec, setActiveRec] = useState(null);
   const [form, setForm] = useState(null);
   const [remarkCode, setRemarkCode] = useState("#DC_04");
-  const [alasan, setAlasan] = useState("Penyesuaian kewajaran data usaha");
+  const [alasan, setAlasan] = useState("");
+  const [modalNoteByVar, setModalNoteByVar] = useState({});
   const [forceFullAudit, setForceFullAudit] = useState(false);
 
   useEffect(() => {
@@ -648,10 +649,8 @@ export default function NtbEkstrimPage() {
     setActiveRec(rec);
     setForceFullAudit(false);
     setRemarkCode("#DC_04");
-    setAlasan(
-      autoSug?.notes?.[0] ||
-        (isUb ? "Penyesuaian data usaha skala besar (UB)" : "Penyesuaian kewajaran data usaha")
-    );
+    setAlasan("");
+    setModalNoteByVar(autoSug?.note_by_var || {});
     setForm(buildFormFromRecord(rec, autoSug || rec));
   };
 
@@ -679,7 +678,7 @@ export default function NtbEkstrimPage() {
     setForm(nextForm);
   };
 
-  const saveSuggestionToDraft = async (targetRec, sim, varKeys, remark, reasonText) => {
+  const saveSuggestionToDraft = async (targetRec, sim, varKeys, remark, customNote) => {
     const ubUmkm = targetRec.ub_umkm || "UMKM";
     const varMap = summary?.constants?.std_vars?.[ubUmkm] || {};
     const valueLookup = {
@@ -718,6 +717,15 @@ export default function NtbEkstrimPage() {
       for (const vk of varKeys) {
         const stdName = varMap[vk];
         if (!stdName) continue;
+        const perVarDesc = buildEkstrimVariableDeskripsi({
+          varKey: vk,
+          variabel: stdName,
+          origRec: targetRec,
+          sim,
+          origVal: origValueLookup[vk] ?? null,
+          nextVal: valueLookup[vk] ?? 0,
+          customNote,
+        });
         batch.push({
           id: `eks_${targetRec.row_key}_${vk}`,
           source: targetRec.from_ipas ? "ipas" : "ekstrim",
@@ -732,11 +740,11 @@ export default function NtbEkstrimPage() {
           nama_usaha: targetRec.nama_usaha,
           ub_umkm: ubUmkm,
           variabel: stdName,
-          deskripsi: String(reasonText || "").replace(/^#DC_\d{2}:\s*/i, "").trim() || "Penyesuaian kewajaran data usaha",
+          deskripsi: perVarDesc,
           nilai_asal: origValueLookup[vk] ?? null,
           nilai_usulan: valueLookup[vk] ?? 0,
           tindak_lanjut: "Belum",
-          keterangan: reasonText,
+          keterangan: perVarDesc,
           kategori: targetRec.kategori,
           kbli: targetRec.kbli_akhir,
           target_sheet: targetRec.suggested_pjk_sheet || "",
@@ -753,7 +761,8 @@ export default function NtbEkstrimPage() {
 
   const handleSaveModal = async () => {
     if (!activeRec || !liveResult || autoSendVars.length === 0) return;
-    const ok = await saveSuggestionToDraft(activeRec, liveResult, autoSendVars, remarkCode, alasan);
+    const simWithNotes = { ...liveResult, note_by_var: modalNoteByVar };
+    const ok = await saveSuggestionToDraft(activeRec, simWithNotes, autoSendVars, remarkCode, alasan);
     if (ok) setActiveRec(null);
   };
 
@@ -764,8 +773,7 @@ export default function NtbEkstrimPage() {
       toast.info("Angka usaha ini sudah berada dalam batas kewajaran (0 rincian perlu diubah).");
       return;
     }
-    const reasonText = sug?.notes?.[0] || "Penyesuaian kewajaran data usaha";
-    await saveSuggestionToDraft(rec, sug, changed, "#DC_04", reasonText);
+    await saveSuggestionToDraft(rec, sug, changed, "#DC_04", "");
   };
 
   const audit = liveResult?.audit;
@@ -1863,7 +1871,7 @@ export default function NtbEkstrimPage() {
                       ).length;
                       setForceFullAudit(isUb);
                       applyFormSnapshot(nextForm);
-                      if (freshSug?.notes?.[0]) setAlasan(freshSug.notes[0]);
+                      setModalNoteByVar(freshSug?.note_by_var || {});
                       if (changedCount > 0) {
                         toast.success(`Saran sistem mengisi ${changedCount} pos perubahan.`);
                       } else {
@@ -1878,6 +1886,7 @@ export default function NtbEkstrimPage() {
                     type="button"
                     onClick={() => {
                       setForceFullAudit(false);
+                      setModalNoteByVar({});
                       applyFormSnapshot(buildFormFromRecord(activeRec, activeRec));
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-100"
@@ -2030,16 +2039,30 @@ export default function NtbEkstrimPage() {
                     </span>
                   </div>
                   {autoModifiedRows.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {autoModifiedRows.map((row) => (
-                        <span
-                          key={row.stdKey}
-                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-800"
-                        >
-                          <Check className="h-3 w-3 text-emerald-600" />
-                          {row.label}
-                        </span>
-                      ))}
+                    <div className="space-y-1.5">
+                      {autoModifiedRows.map((row) => {
+                        const rowDesc = buildEkstrimVariableDeskripsi({
+                          varKey: row.stdKey,
+                          variabel: row.label,
+                          origRec: activeRec,
+                          sim: { note_by_var: modalNoteByVar },
+                          origVal: activeRec[row.key],
+                          nextVal: form[row.key],
+                          customNote: alasan,
+                        });
+                        return (
+                          <div
+                            key={row.stdKey}
+                            className="flex flex-col gap-0.5 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-[11px]"
+                          >
+                            <div className="flex items-center gap-1.5 font-semibold text-emerald-800">
+                              <Check className="h-3 w-3 shrink-0 text-emerald-600" />
+                              <span>{row.label}</span>
+                            </div>
+                            <div className="pl-4 text-slate-600">{rowDesc}</div>
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : (
                     <div className="rounded-lg border border-dashed border-slate-200 bg-white/70 px-3 py-2 text-[11px] text-slate-500">
@@ -2049,14 +2072,14 @@ export default function NtbEkstrimPage() {
 
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-slate-600">
-                      Deskripsi Usulan (Kolom M Konfirmasi Data)
+                      Catatan Tambahan Opsional (dilampirkan ke tiap deskripsi usulan di atas)
                     </label>
                     <input
                       type="text"
                       disabled={Boolean(activeRec.locked_by_name)}
                       value={alasan}
                       onChange={(e) => setAlasan(e.target.value)}
-                      placeholder="Catatan singkat perbaikan..."
+                      placeholder="Opsional, misal: Hasil konfirmasi lapangan ke pemilik usaha..."
                       className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 outline-none disabled:bg-slate-50"
                     />
                   </div>

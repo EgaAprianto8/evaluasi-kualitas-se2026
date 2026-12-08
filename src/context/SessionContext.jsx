@@ -5,13 +5,24 @@ import { usePathname, useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
   detectInputKindByFilename,
+  EXPORT_DUPLICATE_WARN_HOURS,
+  EXPORT_KIND_LABELS,
   INPUT_SLOT_LABELS,
   PJK_SHEETS,
   REMARK_CODES,
   SATKER_CODE,
   SATKER_NAME,
+  SE2026_PORTAL_LINKS,
+  SE2026_SOURCE_URL,
   STD_VARS,
 } from "@/lib/engines/constants";
+import {
+  buildExportFileName,
+  classifyBatchItems,
+  collectCurrentExportItems,
+  findLatestDisetorBatch,
+  findRecentPendingBatch,
+} from "@/lib/exportBatchUtils";
 import { normalizeCategory, normalizeKbli, routeKbliToPjkSheet } from "@/lib/engines/common";
 import { formatKbliKonfirmasiDeskripsi } from "@/lib/engines/kbliMaster";
 import { exportVerifiedKbliBuffer, KBLI_ENGINE_VERSION, parseKbliWorkbook } from "@/lib/engines/kbliEngine";
@@ -110,12 +121,16 @@ export function SessionProvider({ children }) {
   const [ekstrimDecisions, setEkstrimDecisions] = useState({});
   const [konfirmasiDrafts, setKonfirmasiDrafts] = useState([]);
   const [ipasDrafts, setIpasDrafts] = useState([]);
+  const [exportBatches, setExportBatches] = useState([]);
+  const [lastDisetorItemsByKind, setLastDisetorItemsByKind] = useState({ konfirmasi: {}, kbli: {}, ipas: {} });
+  const [kbliHistory, setKbliHistory] = useState([]);
 
   // Modals
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewData, setPreviewData] = useState(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [actorModalOpen, setActorModalOpen] = useState(false);
+  const [exportWorkflow, setExportWorkflow] = useState(null);
 
   const extraMicrodataRecords = useMemo(() => {
     const byKey = new Map();
@@ -350,6 +365,9 @@ export function SessionProvider({ children }) {
       setEkstrimDecisions(data.ekstrim_decisions || {});
       setKonfirmasiDrafts(data.konfirmasi_drafts || []);
       setIpasDrafts(data.ipas_drafts || []);
+      setExportBatches(data.export_batches || []);
+      setLastDisetorItemsByKind(data.last_disetor_items_by_kind || { konfirmasi: {}, kbli: {}, ipas: {} });
+      setKbliHistory(data.kbli_history || []);
       setLastSavedAt(data.last_decision_sync?.updated_at || null);
 
       setDbStatus({
@@ -727,6 +745,9 @@ export function SessionProvider({ children }) {
               ...dec,
               assignment_id: rec.assignment_id,
               index1: rec.index1,
+              nama_usaha: rec.nama_usaha,
+              kbli_asal: rec.kbli_asal || rec.kbli_asal_raw || "",
+              kategori_asal: rec.kategori_asal || "",
             },
             konfirmasi_draft: newDraft,
             expected_source_hashes: buildExpectedHashes(["kbli", "konfirmasi"]),
@@ -739,6 +760,24 @@ export function SessionProvider({ children }) {
           res.updated_at,
           actor
         );
+        setKbliHistory((prev) => [
+          {
+            id: makeSyncId("khist"),
+            row_key: rec.row_key,
+            assignment_id: rec.assignment_id,
+            index1: rec.index1,
+            nama_usaha: rec.nama_usaha,
+            kbli_awal: rec.kbli_asal || rec.kbli_asal_raw || "",
+            kategori_awal: rec.kategori_asal || "",
+            kbli_final: dec.kbli_final,
+            kategori_final: dec.kategori_final,
+            status_verifikasi: dec.status_verifikasi,
+            alasan: dec.alasan,
+            changed_by_name: actor,
+            changed_at: res.updated_at || nowIso,
+          },
+          ...prev,
+        ]);
         return dec;
       } catch (err) {
         setKbliDecisions(prevKbli);
@@ -857,6 +896,9 @@ export function SessionProvider({ children }) {
           row_key: rk,
           assignment_id: rec.assignment_id,
           index1: rec.index1,
+          nama_usaha: rec.nama_usaha,
+          kbli_asal: rec.kbli_asal || rec.kbli_asal_raw || "",
+          kategori_asal: rec.kategori_asal || "",
           ...dec,
         });
 
@@ -887,6 +929,24 @@ export function SessionProvider({ children }) {
           }),
         });
         recordLocalLog("kbli", label, res.updated_at, actor);
+        setKbliHistory((prev) => [
+          ...addedDecisions.map((d) => ({
+            id: makeSyncId("khist"),
+            row_key: d.row_key,
+            assignment_id: d.assignment_id,
+            index1: d.index1,
+            nama_usaha: d.nama_usaha,
+            kbli_awal: d.kbli_asal,
+            kategori_awal: d.kategori_asal,
+            kbli_final: d.kbli_final,
+            kategori_final: d.kategori_final,
+            status_verifikasi: d.status_verifikasi,
+            alasan: d.alasan,
+            changed_by_name: actor,
+            changed_at: res.updated_at || nowIso,
+          })),
+          ...prev,
+        ]);
         return { applied, newlyReviewedKeys };
       } catch (err) {
         setKbliDecisions(prevKbli);
@@ -969,6 +1029,9 @@ export function SessionProvider({ children }) {
           row_key: rec.row_key,
           assignment_id: rec.assignment_id,
           index1: rec.index1,
+          nama_usaha: rec.nama_usaha,
+          kbli_asal: rec.kbli_asal || rec.kbli_asal_raw || "",
+          kategori_asal: rec.kategori_asal || "",
           ...dec,
         });
 
@@ -995,6 +1058,24 @@ export function SessionProvider({ children }) {
           }),
         });
         recordLocalLog("kbli", `Batch KBLI (${mode}: ${applied} usaha)`, res.updated_at, actor);
+        setKbliHistory((prev) => [
+          ...addedDecisions.map((d) => ({
+            id: makeSyncId("khist"),
+            row_key: d.row_key,
+            assignment_id: d.assignment_id,
+            index1: d.index1,
+            nama_usaha: d.nama_usaha,
+            kbli_awal: d.kbli_asal,
+            kategori_awal: d.kategori_asal,
+            kbli_final: d.kbli_final,
+            kategori_final: d.kategori_final,
+            status_verifikasi: d.status_verifikasi,
+            alasan: d.alasan,
+            changed_by_name: actor,
+            changed_at: res.updated_at || nowIso,
+          })),
+          ...prev,
+        ]);
         return { applied };
       } catch (err) {
         setKbliDecisions(prevKbli);
@@ -1394,49 +1475,288 @@ export function SessionProvider({ children }) {
     [dbStatus.sourceSyncStatus, inputMeta]
   );
 
+  const getPortalUrlForKind = useCallback((kind) => {
+    if (kind === "konfirmasi") return SE2026_PORTAL_LINKS.konfirmasi;
+    if (kind === "kbli") return SE2026_PORTAL_LINKS.kbli;
+    if (kind === "ipas") return SE2026_PORTAL_LINKS.ipas;
+    return SE2026_SOURCE_URL;
+  }, []);
+
+  const buildWorkbookForKind = useCallback(
+    async ({
+      kind,
+      mode = "CEK",
+      batch = null,
+      markerItems = [],
+      counts = null,
+      byActor = [],
+      lastDisetorBatch = null,
+    }) => {
+      const bufEntry = await ensureSourceBuffer(kind);
+      if (kind === "kbli") {
+        return exportVerifiedKbliBuffer(bufEntry.bytes, kbliData.records, kbliDecisions, {
+          mode,
+          batch,
+          markerItems,
+          counts,
+          byActor,
+          lastDisetorBatch,
+          historyRows: kbliHistory,
+        });
+      }
+      if (kind === "konfirmasi") {
+        return exportKonfirmasiBuffer(
+          bufEntry.bytes,
+          konfirmasiDrafts,
+          new Set(konfirmasiData.list_ub || []),
+          new Set(konfirmasiData.list_umkm || []),
+          { mode, batch, markerItems, counts, byActor, lastDisetorBatch }
+        );
+      }
+      if (kind === "ipas") {
+        return exportIpasBuffer(bufEntry.bytes, ipasDrafts, {
+          mode,
+          batch,
+          markerItems,
+          counts,
+          byActor,
+          lastDisetorBatch,
+        });
+      }
+      throw new Error("Jenis file ekspor tidak dikenal.");
+    },
+    [ensureSourceBuffer, kbliData.records, kbliDecisions, kbliHistory, konfirmasiDrafts, konfirmasiData, ipasDrafts]
+  );
+
   const triggerExport = useCallback(
-    async (kind, options = {}) => {
+    async (kind) => {
       try {
-        const bufEntry = await ensureSourceBuffer(kind);
-        const ts = new Date().toISOString().replace(/[:\-T]/g, "").slice(0, 14);
-        if (kind === "kbli") {
-          const res = await exportVerifiedKbliBuffer(bufEntry.bytes, kbliData.records, kbliDecisions);
-          triggerBlobDownload(
-            res.buffer,
-            `3206_KBLI_Terverifikasi_${ts}.xlsx`,
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          );
-          toast.success(
-            `File KBLI Terverifikasi (${res.updated_count} dari ${res.total_rows} usaha diperiksa · 2 sheet) siap.`
-          );
-        } else if (kind === "konfirmasi") {
-          const res = await exportKonfirmasiBuffer(
-            bufEntry.bytes,
-            konfirmasiDrafts,
-            new Set(konfirmasiData.list_ub || []),
-            new Set(konfirmasiData.list_umkm || [])
-          );
-          triggerBlobDownload(
-            res.buffer,
-            `3206_Konfirmasi_Data_${ts}.xlsx`,
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          );
-          toast.success(`File Konfirmasi Data (${res.written_total} baris baru) siap.`);
-        } else if (kind === "ipas") {
-          const res = await exportIpasBuffer(bufEntry.bytes, ipasDrafts);
-          triggerBlobDownload(
-            res.buffer,
-            `Permintaan_Eksplorasi_data_IPAS_3206_${ts}.xlsx`,
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          );
-          toast.success(`File Permintaan IPAS (${res.appended} baris baru) siap.`);
-        }
+        await ensureSourceBuffer(kind);
+        setExportWorkflow({
+          stage: "CHOOSE_MODE",
+          fileKind: kind,
+          busy: false,
+          duplicatePendingBatch: null,
+          createdBatch: null,
+          portalUrl: getPortalUrlForKind(kind),
+        });
       } catch (err) {
-        toast.error(err.message || "Gagal mengekspor Excel.");
+        toast.error(err.message || "File sumber belum siap diekspor.");
       }
     },
-    [ensureSourceBuffer, kbliData.records, kbliDecisions, konfirmasiDrafts, konfirmasiData, ipasDrafts]
+    [ensureSourceBuffer, getPortalUrlForKind]
   );
+
+  const runExportCheckMode = useCallback(async () => {
+    const kind = exportWorkflow?.fileKind;
+    if (!kind) return;
+    setExportWorkflow((prev) => (prev ? { ...prev, busy: true } : prev));
+    try {
+      const lastDisetorBatch = findLatestDisetorBatch({ batches: exportBatches, fileKind: kind });
+      const rawItems = collectCurrentExportItems({
+        fileKind: kind,
+        kbliRecords: kbliData.records,
+        kbliDecisions,
+        konfirmasiDrafts,
+        ipasDrafts,
+      });
+      const classified = classifyBatchItems({
+        fileKind: kind,
+        rawItems,
+        lastDisetorItemsMap: lastDisetorItemsByKind?.[kind] || {},
+      });
+      const res = await buildWorkbookForKind({
+        kind,
+        mode: "CEK",
+        markerItems: classified.items,
+        counts: classified.counts,
+        byActor: classified.byActor,
+        lastDisetorBatch,
+      });
+      const fileName = buildExportFileName({ fileKind: kind, mode: "CEK", date: new Date() });
+      triggerBlobDownload(
+        res.buffer,
+        fileName,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      );
+      setExportWorkflow(null);
+      toast.success(`Draft pengecekan "${fileName}" diunduh (tidak tercatat di riwayat setor).`);
+    } catch (err) {
+      setExportWorkflow((prev) => (prev ? { ...prev, busy: false } : prev));
+      toast.error(err.message || "Gagal membuat file pengecekan.");
+    }
+  }, [
+    exportWorkflow?.fileKind,
+    exportBatches,
+    kbliData.records,
+    kbliDecisions,
+    konfirmasiDrafts,
+    ipasDrafts,
+    lastDisetorItemsByKind,
+    buildWorkbookForKind,
+  ]);
+
+  const runExportSetorMode = useCallback(
+    async (forceDuplicate = false) => {
+      const kind = exportWorkflow?.fileKind;
+      if (!kind) return;
+      const actor = normalizeActorName(actorName);
+
+      if (!forceDuplicate) {
+        const recent = findRecentPendingBatch({
+          batches: exportBatches,
+          fileKind: kind,
+          nowMs: Date.now(),
+          warnHours: EXPORT_DUPLICATE_WARN_HOURS,
+        });
+        if (recent) {
+          setExportWorkflow((prev) =>
+            prev ? { ...prev, stage: "DUPLICATE_WARN", duplicatePendingBatch: recent, busy: false } : prev
+          );
+          return;
+        }
+      }
+
+      setExportWorkflow((prev) => (prev ? { ...prev, busy: true } : prev));
+      try {
+        const rawItems = collectCurrentExportItems({
+          fileKind: kind,
+          kbliRecords: kbliData.records,
+          kbliDecisions,
+          konfirmasiDrafts,
+          ipasDrafts,
+        });
+
+        const batchRes = await apiJson("/api/sync/export-batches", {
+          method: "POST",
+          body: JSON.stringify({
+            file_kind: kind,
+            items: rawItems,
+            actor_name: actor,
+          }),
+        });
+
+        const batch = batchRes.batch;
+        const workbookRes = await buildWorkbookForKind({
+          kind,
+          mode: "SETOR",
+          batch,
+          markerItems: batchRes.classified_items || [],
+          counts: batchRes.counts || null,
+          byActor: batchRes.by_actor || [],
+        });
+
+        triggerBlobDownload(
+          workbookRes.buffer,
+          batch.file_name,
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+
+        const portalUrl = getPortalUrlForKind(kind);
+        if (typeof window !== "undefined") {
+          window.open(portalUrl, "_blank", "noopener,noreferrer");
+        }
+
+        if (Array.isArray(batchRes.batches)) {
+          setExportBatches(batchRes.batches);
+        }
+        setExportWorkflow({
+          stage: "CONFIRM_PANEL",
+          fileKind: kind,
+          busy: false,
+          duplicatePendingBatch: null,
+          createdBatch: batch,
+          portalUrl,
+        });
+        toast.success(
+          `${EXPORT_KIND_LABELS[kind] || kind} Batch #${batch.batch_number} diunduh (${batch.row_count} baris).`
+        );
+      } catch (err) {
+        setExportWorkflow((prev) => (prev ? { ...prev, busy: false } : prev));
+        toast.error(err.message || "Gagal membuat batch setor.");
+      }
+    },
+    [
+      exportWorkflow?.fileKind,
+      actorName,
+      exportBatches,
+      kbliData.records,
+      kbliDecisions,
+      konfirmasiDrafts,
+      ipasDrafts,
+      buildWorkbookForKind,
+      getPortalUrlForKind,
+    ]
+  );
+
+  const confirmExportBatchDisetor = useCallback(
+    async (batchId) => {
+      const actor = normalizeActorName(actorName);
+      setExportWorkflow((prev) => (prev ? { ...prev, busy: true } : prev));
+      try {
+        const res = await apiJson("/api/sync/export-batches", {
+          method: "PATCH",
+          body: JSON.stringify({
+            batch_id: batchId,
+            action: "confirm",
+            actor_name: actor,
+          }),
+        });
+        if (Array.isArray(res.batches)) setExportBatches(res.batches);
+        setExportWorkflow(null);
+        await refreshFromNeon({ silent: true });
+        const replacedMsg =
+          res.superseded_batches?.length > 0
+            ? ` (Batch ${res.superseded_batches.map((n) => `#${n}`).join(", ")} otomatis menjadi Digantikan)`
+            : "";
+        toast.success(`Batch #${res.batch?.batch_number || ""} dikonfirmasi Disetor${replacedMsg}.`);
+        return res;
+      } catch (err) {
+        setExportWorkflow((prev) => (prev ? { ...prev, busy: false } : prev));
+        toast.error(err.message || "Gagal mengonfirmasi status setor.");
+        throw err;
+      }
+    },
+    [actorName, refreshFromNeon]
+  );
+
+  const cancelExportBatch = useCallback(
+    async (batchId) => {
+      const actor = normalizeActorName(actorName);
+      try {
+        const res = await apiJson("/api/sync/export-batches", {
+          method: "PATCH",
+          body: JSON.stringify({
+            batch_id: batchId,
+            action: "cancel",
+            actor_name: actor,
+          }),
+        });
+        if (Array.isArray(res.batches)) setExportBatches(res.batches);
+        await refreshFromNeon({ silent: true });
+        toast.success(`Batch #${res.batch?.batch_number || ""} dibatalkan.`);
+        return res;
+      } catch (err) {
+        toast.error(err.message || "Gagal membatalkan batch.");
+        throw err;
+      }
+    },
+    [actorName, refreshFromNeon]
+  );
+
+  const returnExportToChooseMode = useCallback(() => {
+    setExportWorkflow((prev) =>
+      prev ? { ...prev, stage: "CHOOSE_MODE", duplicatePendingBatch: null, busy: false } : prev
+    );
+  }, []);
+
+  const deferExportBatchPanel = useCallback(() => {
+    const batchNo = exportWorkflow?.createdBatch?.batch_number;
+    setExportWorkflow(null);
+    if (batchNo) {
+      toast.info(`Batch #${batchNo} tetap berstatus Menunggu disetor. Konfirmasi nanti lewat tabel Riwayat.`);
+    }
+  }, [exportWorkflow?.createdBatch?.batch_number]);
 
   const appendMicrodataFile = useCallback(
     async (file) => {
@@ -1632,6 +1952,9 @@ export function SessionProvider({ children }) {
         ipasExisting: ipasData.existing || [],
         ipasDrafts,
         ipasResultFiles,
+        exportBatches,
+        lastDisetorItemsByKind,
+        kbliHistory,
         dashboardTables,
       },
     };
@@ -1641,6 +1964,9 @@ export function SessionProvider({ children }) {
     ekstrimData,
     extraMicrodataRecords,
     ipasResultFiles,
+    exportBatches,
+    lastDisetorItemsByKind,
+    kbliHistory,
     konfirmasiData,
     ipasData,
     dashboardTables,
@@ -1674,6 +2000,13 @@ export function SessionProvider({ children }) {
         previewData,
         openExportPreview,
         triggerExport,
+        exportWorkflow,
+        runExportCheckMode,
+        runExportSetorMode,
+        confirmExportBatchDisetor,
+        cancelExportBatch,
+        returnExportToChooseMode,
+        deferExportBatchPanel,
         guideOpen,
         setGuideOpen,
         loadSingleSlotFile,

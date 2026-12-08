@@ -9,6 +9,7 @@ export default function Modal({
   title,
   subtitle,
   maxWidth = "max-w-2xl",
+  maxHeight = "max-h-[90vh]",
   dismissible = true,
   footer = null,
   children,
@@ -34,7 +35,7 @@ export default function Modal({
       <div
         role="dialog"
         aria-modal="true"
-        className={`w-full ${maxWidth} max-h-[90vh] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl flex flex-col`}
+        className={`w-full ${maxWidth} ${maxHeight} overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl flex flex-col`}
       >
         <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-4">
           <div>

@@ -2,7 +2,13 @@
 
 import { query, withTransaction } from "./db.js";
 import { ensureDbSchema } from "./dbSchema.js";
-import { INPUT_SLOT_LABELS, SATKER_CODE, SATKER_NAME } from "./engines/constants.js";
+import { EXPORT_KIND_LABELS, INPUT_SLOT_LABELS, SATKER_CODE, SATKER_NAME } from "./engines/constants.js";
+import {
+  buildEkstrimVariableDeskripsi,
+  isKonfirmasiDeskripsiMismatch,
+  resolveEkstrimVarKeyFromLabel,
+} from "./engines/ntbEkstrimEngine.js";
+import { buildExportFileName, classifyBatchItems, VALID_EXPORT_KINDS } from "./exportBatchUtils.js";
 import {
   buildEmptyInputsMeta,
   computeExistingKonfirmasiPairs,
@@ -92,8 +98,32 @@ async function assertSourceFilesNotStale(client, expectedHashes = {}) {
   }
 }
 
-async function bulkInsertKonfirmasiDrafts(client, items, actorName) {
-  if (!items || items.length === 0) return;
+function sanitizeKonfirmasiDraftItem(d) {
+  if (!d || typeof d !== "object") return d;
+  const vk = resolveEkstrimVarKeyFromLabel(d.variabel);
+  if (!vk || vk === "kbli" || vk === "kategori") return d;
+  const isSimSource = d.source === "ekstrim" || d.source === "ipas";
+  if (!isSimSource) return d;
+  if (!isKonfirmasiDeskripsiMismatch(d.variabel, d.deskripsi)) return d;
+
+  const fixedDesc = buildEkstrimVariableDeskripsi({
+    varKey: vk,
+    variabel: d.variabel,
+    origRec: { kategori: d.kategori, kbli_akhir: d.kbli },
+    origVal: d.nilai_asal ?? null,
+    nextVal: d.nilai_usulan ?? null,
+    customNote: "",
+  });
+  return {
+    ...d,
+    deskripsi: fixedDesc,
+    keterangan: isKonfirmasiDeskripsiMismatch(d.variabel, d.keterangan) ? fixedDesc : d.keterangan,
+  };
+}
+
+async function bulkInsertKonfirmasiDrafts(client, rawItems, actorName) {
+  if (!rawItems || rawItems.length === 0) return;
+  const items = rawItems.map(sanitizeKonfirmasiDraftItem);
   const actor = normalizeActorName(actorName);
   const res = await client.query(
     `INSERT INTO konfirmasi_drafts (
@@ -238,14 +268,56 @@ async function bulkInsertKbliDecisions(client, entries, actorName) {
         : "Sebagian baris KBLI baru saja dikerjakan oleh petugas lain. Data otomatis disinkronkan ulang."
     );
   }
+
+  // Append-only log ke kbli_decision_history untuk sheet Riwayat Perubahan KBLI
+  await client.query(
+    `INSERT INTO kbli_decision_history (
+      id, satker, row_key, assignment_id, index1, nama_usaha, kbli_awal, kategori_awal,
+      kbli_final, kategori_final, status_verifikasi, alasan, changed_by_name, changed_at
+    )
+    SELECT * FROM UNNEST(
+      $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[],
+      $9::text[], $10::text[], $11::text[], $12::text[], $13::text[]
+    ) AS t(
+      id, satker, row_key, assignment_id, index1, nama_usaha, kbli_awal, kategori_awal,
+      kbli_final, kategori_final, status_verifikasi, alasan, changed_by_name
+    ), LATERAL (SELECT NOW() AS changed_at) ts`,
+    [
+      entries.map(() => makeSyncId("khist")),
+      entries.map(() => SATKER_CODE),
+      entries.map((d) => String(d.row_key)),
+      entries.map((d) => String(d.assignment_id || "")),
+      entries.map((d) => String(d.index1 || "")),
+      entries.map((d) => String(d.nama_usaha || "")),
+      entries.map((d) => String(d.kbli_asal || d.kbli_awal || "")),
+      entries.map((d) => String(d.kategori_asal || d.kategori_awal || "")),
+      entries.map((d) => String(d.kbli_final || "")),
+      entries.map((d) => String(d.kategori_final || "")),
+      entries.map((d) => String(d.status_verifikasi || "Sudah Verifikasi")),
+      entries.map((d) => String(d.alasan || "")),
+      entries.map(() => actor),
+    ]
+  );
 }
 
 /** Fetches parsed source datasets + metadata (omitting file_bytes for zero wasted egress) and team decisions. */
 export async function getWorkspaceState({ requestedActor = "" } = {}) {
   await ensureDbSchema();
 
-  const [sourceRes, statusRes, kbliRes, ekstrimRes, konfRes, ipasRes, ipasResultsRes, logsRes, actorsRes] =
-    await Promise.all([
+  const [
+    sourceRes,
+    statusRes,
+    kbliRes,
+    ekstrimRes,
+    konfRes,
+    ipasRes,
+    ipasResultsRes,
+    logsRes,
+    actorsRes,
+    batchesRes,
+    disetorItemsRes,
+    kbliHistoryRes,
+  ] = await Promise.all([
       // Omit parsed_json for large slots (kbli, ntb) so /api/sync/state stays well below Vercel's 4.5 MB payload limit;
       // clients hydrate those slots from IndexedDB by file_sha256 or fetch raw .xlsx via /api/sync/source/[slot].
       query(
@@ -314,6 +386,35 @@ export async function getWorkspaceState({ requestedActor = "" } = {}) {
          FROM team_actors
          WHERE satker = $1
          ORDER BY LOWER(name) ASC, created_at ASC`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT id, file_kind, batch_number, status, superseded_by_batch_no, file_name,
+                row_count, summary_json, downloaded_by_name, downloaded_at, confirmed_at, updated_at
+         FROM export_batches
+         WHERE satker = $1
+         ORDER BY downloaded_at DESC, batch_number DESC`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT eb.file_kind, ebi.item_key, ebi.content_hash, ebi.actor_name, eb.batch_number, eb.confirmed_at
+         FROM export_batches eb
+         JOIN export_batch_items ebi ON ebi.batch_id = eb.id
+         WHERE eb.satker = $1
+           AND eb.status = 'DISETOR'
+           AND eb.batch_number = (
+             SELECT MAX(b2.batch_number)
+             FROM export_batches b2
+             WHERE b2.satker = eb.satker AND b2.file_kind = eb.file_kind AND b2.status = 'DISETOR'
+           )`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT id, row_key, assignment_id, index1, nama_usaha, kbli_awal, kategori_awal,
+                kbli_final, kategori_final, status_verifikasi, alasan, changed_by_name, changed_at
+         FROM kbli_decision_history
+         WHERE satker = $1
+         ORDER BY changed_at DESC, id DESC`,
         [SATKER_CODE]
       ),
     ]);
@@ -386,32 +487,56 @@ export async function getWorkspaceState({ requestedActor = "" } = {}) {
     };
   }
 
-  const konfirmasiDrafts = konfRes.rows.map((r) => ({
-    id: r.id,
-    source: r.source,
-    source_key: r.source_key,
-    target_sheet: r.target_sheet,
-    kab_kota: r.kab_kota,
-    kecamatan: r.kecamatan,
-    desa: r.desa,
-    sls: r.sls,
-    sub_sls: r.sub_sls,
-    id_assignment: r.id_assignment,
-    index_1: r.index_1,
-    code_identity: r.code_identity,
-    nama_usaha: r.nama_usaha,
-    ub_umkm: r.ub_umkm,
-    variabel: r.variabel,
-    deskripsi: r.deskripsi,
-    nilai_asal: r.nilai_asal ?? null,
-    nilai_usulan: r.nilai_usulan,
-    tindak_lanjut: r.tindak_lanjut,
-    keterangan: r.keterangan,
-    kategori: r.kategori,
-    kbli: r.kbli,
-    updated_by_name: r.updated_by_name || `Tim ${SATKER_CODE}`,
-    updated_at: toIsoOrNull(r.updated_at),
-  }));
+  const repairedIds = [];
+  const konfirmasiDrafts = konfRes.rows.map((r) => {
+    const raw = {
+      id: r.id,
+      source: r.source,
+      source_key: r.source_key,
+      target_sheet: r.target_sheet,
+      kab_kota: r.kab_kota,
+      kecamatan: r.kecamatan,
+      desa: r.desa,
+      sls: r.sls,
+      sub_sls: r.sub_sls,
+      id_assignment: r.id_assignment,
+      index_1: r.index_1,
+      code_identity: r.code_identity,
+      nama_usaha: r.nama_usaha,
+      ub_umkm: r.ub_umkm,
+      variabel: r.variabel,
+      deskripsi: r.deskripsi,
+      nilai_asal: r.nilai_asal ?? null,
+      nilai_usulan: r.nilai_usulan,
+      tindak_lanjut: r.tindak_lanjut,
+      keterangan: r.keterangan,
+      kategori: r.kategori,
+      kbli: r.kbli,
+      updated_by_name: r.updated_by_name || `Tim ${SATKER_CODE}`,
+      updated_at: toIsoOrNull(r.updated_at),
+    };
+    const fixed = sanitizeKonfirmasiDraftItem(raw);
+    if (fixed.deskripsi !== raw.deskripsi) {
+      repairedIds.push(fixed);
+    }
+    return fixed;
+  });
+
+  if (repairedIds.length > 0) {
+    await query(
+      `UPDATE konfirmasi_drafts AS kd
+       SET deskripsi = t.deskripsi,
+           keterangan = t.keterangan
+       FROM UNNEST($1::text[], $2::text[], $3::text[]) AS t(id, deskripsi, keterangan)
+       WHERE kd.id = t.id AND kd.satker = $4`,
+      [
+        repairedIds.map((x) => x.id),
+        repairedIds.map((x) => x.deskripsi),
+        repairedIds.map((x) => x.keterangan),
+        SATKER_CODE,
+      ]
+    ).catch(() => {});
+  }
 
   const ipasDrafts = ipasRes.rows.map((r) => ({
     id: r.id,
@@ -464,6 +589,48 @@ export async function getWorkspaceState({ requestedActor = "" } = {}) {
     uploaded_at: toIsoOrNull(r.uploaded_at),
   }));
 
+  const exportBatches = batchesRes.rows.map((r) => ({
+    id: r.id,
+    file_kind: r.file_kind,
+    batch_number: Number(r.batch_number || 0),
+    status: r.status,
+    superseded_by_batch_no: r.superseded_by_batch_no ? Number(r.superseded_by_batch_no) : null,
+    file_name: r.file_name,
+    row_count: Number(r.row_count || 0),
+    summary_json: r.summary_json || {},
+    downloaded_by_name: r.downloaded_by_name,
+    downloaded_at: toIsoOrNull(r.downloaded_at),
+    confirmed_at: toIsoOrNull(r.confirmed_at),
+    updated_at: toIsoOrNull(r.updated_at),
+  }));
+
+  const lastDisetorItemsByKind = { konfirmasi: {}, kbli: {}, ipas: {} };
+  for (const r of disetorItemsRes.rows) {
+    if (!lastDisetorItemsByKind[r.file_kind]) lastDisetorItemsByKind[r.file_kind] = {};
+    lastDisetorItemsByKind[r.file_kind][r.item_key] = {
+      content_hash: r.content_hash,
+      actor_name: r.actor_name,
+      batch_number: Number(r.batch_number || 0),
+      confirmed_at: toIsoOrNull(r.confirmed_at),
+    };
+  }
+
+  const kbliHistory = kbliHistoryRes.rows.map((r) => ({
+    id: r.id,
+    row_key: r.row_key,
+    assignment_id: r.assignment_id,
+    index1: r.index1,
+    nama_usaha: r.nama_usaha,
+    kbli_awal: r.kbli_awal,
+    kategori_awal: r.kategori_awal,
+    kbli_final: r.kbli_final,
+    kategori_final: r.kategori_final,
+    status_verifikasi: r.status_verifikasi,
+    alasan: r.alasan,
+    changed_by_name: r.changed_by_name,
+    changed_at: toIsoOrNull(r.changed_at),
+  }));
+
   return {
     db_connected: true,
     satker: SATKER_CODE,
@@ -474,6 +641,9 @@ export async function getWorkspaceState({ requestedActor = "" } = {}) {
     konfirmasi_drafts: konfirmasiDrafts,
     ipas_drafts: ipasDrafts,
     ipas_result_files: ipasResultFiles,
+    export_batches: exportBatches,
+    last_disetor_items_by_kind: lastDisetorItemsByKind,
+    kbli_history: kbliHistory,
     source_sync_status: sourceSyncStatus,
     sync_logs: syncLogs,
     team_actors: teamActors,
@@ -1334,7 +1504,7 @@ export async function addOrSelectTeamActorDb(
     throw httpError(400, "Nama pemegang akun minimal 2 huruf.");
   }
   const existing = await query(
-    `SELECT name FROM team_actors WHERE satker = $1 AND LOWER(name) = LOWER($2) LIMIT 1`,
+    `SELECT name FROM team_actors WHERE satker = $1 AND LOWER(TRIM(name)) = LOWER(TRIM($2)) LIMIT 1`,
     [SATKER_CODE, name]
   );
   let canonicalName = existing.rows[0]?.name || "";
@@ -1434,7 +1604,7 @@ export async function renameTeamActorDb(rawOldName, rawNewName, { requestingActo
     }
 
     const dupRes = await client.query(
-      `SELECT name FROM team_actors WHERE satker = $1 AND LOWER(name) = LOWER($2) AND LOWER(name) <> LOWER($3) LIMIT 1`,
+      `SELECT name FROM team_actors WHERE satker = $1 AND LOWER(TRIM(name)) = LOWER(TRIM($2)) AND LOWER(TRIM(name)) <> LOWER(TRIM($3)) LIMIT 1`,
       [SATKER_CODE, newName, canonicalOld]
     );
     if (dupRes.rowCount > 0) {
@@ -1482,6 +1652,18 @@ export async function renameTeamActorDb(rawOldName, rawNewName, { requestingActo
     );
     await client.query(
       `UPDATE sync_logs SET actor_name = $1 WHERE satker = $2 AND LOWER(actor_name) = LOWER($3)`,
+      [newName, SATKER_CODE, canonicalOld]
+    );
+    await client.query(
+      `UPDATE export_batches SET downloaded_by_name = $1 WHERE satker = $2 AND LOWER(downloaded_by_name) = LOWER($3)`,
+      [newName, SATKER_CODE, canonicalOld]
+    );
+    await client.query(
+      `UPDATE export_batch_items SET actor_name = $1 WHERE satker = $2 AND LOWER(actor_name) = LOWER($3)`,
+      [newName, SATKER_CODE, canonicalOld]
+    );
+    await client.query(
+      `UPDATE kbli_decision_history SET changed_by_name = $1 WHERE satker = $2 AND LOWER(changed_by_name) = LOWER($3)`,
       [newName, SATKER_CODE, canonicalOld]
     );
 
@@ -1625,6 +1807,251 @@ export async function deleteIpasResultFileDb(id, actorName) {
         uploaded_by_name: r.uploaded_by_name || `Tim ${SATKER_CODE}`,
         uploaded_at: toIsoOrNull(r.uploaded_at),
       })),
+    };
+  });
+}
+
+function mapExportBatchRow(r) {
+  return {
+    id: r.id,
+    file_kind: r.file_kind,
+    batch_number: Number(r.batch_number || 0),
+    status: r.status,
+    superseded_by_batch_no: r.superseded_by_batch_no ? Number(r.superseded_by_batch_no) : null,
+    file_name: r.file_name,
+    row_count: Number(r.row_count || 0),
+    summary_json: r.summary_json || {},
+    downloaded_by_name: r.downloaded_by_name,
+    downloaded_at: toIsoOrNull(r.downloaded_at),
+    confirmed_at: toIsoOrNull(r.confirmed_at),
+    updated_at: toIsoOrNull(r.updated_at),
+  };
+}
+
+export async function listExportBatchesDb(clientOrQuery = null) {
+  if (!clientOrQuery) await ensureDbSchema();
+  const exec = typeof clientOrQuery?.query === "function" ? clientOrQuery.query.bind(clientOrQuery) : query;
+  const res = await exec(
+    `SELECT id, file_kind, batch_number, status, superseded_by_batch_no, file_name,
+            row_count, summary_json, downloaded_by_name, downloaded_at, confirmed_at, updated_at
+     FROM export_batches
+     WHERE satker = $1
+     ORDER BY downloaded_at DESC, batch_number DESC`,
+    [SATKER_CODE]
+  );
+  return res.rows.map(mapExportBatchRow);
+}
+
+/** Creates an atomic Setor export batch + snapshot + BARU/LAMA/REVISI markers against last DISETOR batch. */
+export async function createExportBatchDb({ fileKind, rawItems = [], actorName }) {
+  await ensureDbSchema();
+  if (!VALID_EXPORT_KINDS.has(fileKind)) {
+    throw httpError(400, "Jenis file ekspor tidak valid.");
+  }
+  const actor = normalizeActorName(actorName);
+
+  return withTransaction(async (client) => {
+    // Advisory transaction lock prevents race condition when two operators click Setor at the exact same moment
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`export_batch:${SATKER_CODE}:${fileKind}`]);
+
+    const maxRes = await client.query(
+      `SELECT COALESCE(MAX(batch_number), 0)::int AS max_no
+       FROM export_batches
+       WHERE satker = $1 AND file_kind = $2`,
+      [SATKER_CODE, fileKind]
+    );
+    const nextBatchNo = Number(maxRes.rows[0]?.max_no || 0) + 1;
+
+    const lastDisetorRes = await client.query(
+      `SELECT id, batch_number
+       FROM export_batches
+       WHERE satker = $1 AND file_kind = $2 AND status = 'DISETOR'
+       ORDER BY batch_number DESC
+       LIMIT 1`,
+      [SATKER_CODE, fileKind]
+    );
+    const lastDisetorItemsMap = new Map();
+    if (lastDisetorRes.rowCount > 0) {
+      const prevRes = await client.query(
+        `SELECT item_key, content_hash, actor_name
+         FROM export_batch_items
+         WHERE batch_id = $1`,
+        [lastDisetorRes.rows[0].id]
+      );
+      for (const row of prevRes.rows) {
+        lastDisetorItemsMap.set(row.item_key, row);
+      }
+    }
+
+    const classified = classifyBatchItems({
+      fileKind,
+      rawItems,
+      lastDisetorItemsMap,
+    });
+    const now = new Date();
+    const fileName = buildExportFileName({ fileKind, mode: "SETOR", batchNumber: nextBatchNo, date: now });
+    const batchId = makeSyncId("batch");
+    const summaryJson = {
+      counts: classified.counts,
+      by_actor: classified.byActor,
+      base_disetor_batch_no: lastDisetorRes.rows[0]?.batch_number || null,
+    };
+
+    const insertBatchRes = await client.query(
+      `INSERT INTO export_batches (
+        id, satker, file_kind, batch_number, status, file_name, row_count,
+        summary_json, downloaded_by_name, downloaded_at, updated_at
+      )
+      VALUES ($1, $2, $3, $4, 'MENUNGGU_DISETOR', $5, $6, $7::jsonb, $8, NOW(), NOW())
+      RETURNING *`,
+      [batchId, SATKER_CODE, fileKind, nextBatchNo, fileName, classified.total, JSON.stringify(summaryJson), actor]
+    );
+
+    if (classified.items.length > 0) {
+      await client.query(
+        `INSERT INTO export_batch_items (
+          id, batch_id, satker, file_kind, item_key, actor_name, marker_status, content_hash, snapshot_json
+        )
+        SELECT * FROM UNNEST(
+          $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::jsonb[]
+        )`,
+        [
+          classified.items.map(() => makeSyncId("bitem")),
+          classified.items.map(() => batchId),
+          classified.items.map(() => SATKER_CODE),
+          classified.items.map(() => fileKind),
+          classified.items.map((it) => it.item_key),
+          classified.items.map((it) => it.actor_name),
+          classified.items.map((it) => it.marker_status),
+          classified.items.map((it) => it.content_hash),
+          classified.items.map((it) => JSON.stringify(it.snapshot_json || {})),
+        ]
+      );
+    }
+
+    await appendSyncLog(client, {
+      actionType: fileKind === "kbli" ? "kbli" : fileKind === "ipas" ? "ipas" : "konfirmasi",
+      summary: `Unduh Setor ${EXPORT_KIND_LABELS[fileKind] || fileKind} Batch #${nextBatchNo} (${classified.total} baris)`,
+      actorName: actor,
+    });
+    await touchActorLastActive(client, actor);
+
+    const batches = await listExportBatchesDb(client);
+    return {
+      batch: mapExportBatchRow(insertBatchRes.rows[0]),
+      classified_items: classified.items,
+      counts: classified.counts,
+      by_actor: classified.byActor,
+      batches,
+    };
+  });
+}
+
+/** Confirms a pending batch as DISETOR (strictly owner-only) and supersedes all other pending batches of same kind in 1 transaction. */
+export async function confirmExportBatchDisetorDb({ batchId, actorName }) {
+  await ensureDbSchema();
+  const actor = normalizeActorName(actorName);
+  return withTransaction(async (client) => {
+    const curRes = await client.query(
+      `SELECT * FROM export_batches WHERE id = $1 AND satker = $2 LIMIT 1 FOR UPDATE`,
+      [String(batchId || ""), SATKER_CODE]
+    );
+    if (curRes.rowCount === 0) {
+      throw httpError(404, "Batch ekspor tidak ditemukan.");
+    }
+    const target = curRes.rows[0];
+    if (!isSameActor(target.downloaded_by_name, actor)) {
+      throw httpError(
+        403,
+        `Hanya pengunduh (${target.downloaded_by_name}) yang dapat mengonfirmasi status setor batch #${target.batch_number}.`
+      );
+    }
+    if (target.status !== "MENUNGGU_DISETOR") {
+      throw httpError(
+        409,
+        `Batch #${target.batch_number} sudah berstatus "${target.status}" dan tidak dapat disetor ulang.`
+      );
+    }
+
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`export_batch:${SATKER_CODE}:${target.file_kind}`]);
+
+    const updRes = await client.query(
+      `UPDATE export_batches
+       SET status = 'DISETOR', confirmed_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND satker = $2 AND status = 'MENUNGGU_DISETOR'
+       RETURNING *`,
+      [target.id, SATKER_CODE]
+    );
+
+    const supRes = await client.query(
+      `UPDATE export_batches
+       SET status = 'DIGANTIKAN', superseded_by_batch_no = $3, updated_at = NOW()
+       WHERE satker = $1 AND file_kind = $2 AND status = 'MENUNGGU_DISETOR' AND id <> $4
+       RETURNING batch_number`,
+      [SATKER_CODE, target.file_kind, Number(target.batch_number), target.id]
+    );
+
+    await appendSyncLog(client, {
+      actionType: target.file_kind === "kbli" ? "kbli" : target.file_kind === "ipas" ? "ipas" : "konfirmasi",
+      summary: `Konfirmasi Disetor ${EXPORT_KIND_LABELS[target.file_kind] || target.file_kind} Batch #${target.batch_number}`,
+      actorName: actor,
+    });
+    await touchActorLastActive(client, actor);
+
+    const batches = await listExportBatchesDb(client);
+    return {
+      batch: mapExportBatchRow(updRes.rows[0]),
+      superseded_batches: supRes.rows.map((r) => Number(r.batch_number)),
+      batches,
+    };
+  });
+}
+
+/** Cancels a pending batch (strictly owner-only) so it cannot be submitted anymore. */
+export async function cancelExportBatchDb({ batchId, actorName }) {
+  await ensureDbSchema();
+  const actor = normalizeActorName(actorName);
+  return withTransaction(async (client) => {
+    const curRes = await client.query(
+      `SELECT * FROM export_batches WHERE id = $1 AND satker = $2 LIMIT 1 FOR UPDATE`,
+      [String(batchId || ""), SATKER_CODE]
+    );
+    if (curRes.rowCount === 0) {
+      throw httpError(404, "Batch ekspor tidak ditemukan.");
+    }
+    const target = curRes.rows[0];
+    if (!isSameActor(target.downloaded_by_name, actor)) {
+      throw httpError(
+        403,
+        `Hanya pengunduh (${target.downloaded_by_name}) yang dapat membatalkan batch #${target.batch_number}.`
+      );
+    }
+    if (target.status !== "MENUNGGU_DISETOR") {
+      throw httpError(
+        409,
+        `Batch #${target.batch_number} sudah berstatus "${target.status}" dan tidak dapat dibatalkan.`
+      );
+    }
+
+    const updRes = await client.query(
+      `UPDATE export_batches
+       SET status = 'DIBATALKAN', updated_at = NOW()
+       WHERE id = $1 AND satker = $2 AND status = 'MENUNGGU_DISETOR'
+       RETURNING *`,
+      [target.id, SATKER_CODE]
+    );
+
+    await appendSyncLog(client, {
+      actionType: target.file_kind === "kbli" ? "kbli" : target.file_kind === "ipas" ? "ipas" : "konfirmasi",
+      summary: `Batalkan Batch #${target.batch_number} (${EXPORT_KIND_LABELS[target.file_kind] || target.file_kind})`,
+      actorName: actor,
+    });
+    await touchActorLastActive(client, actor);
+
+    const batches = await listExportBatchesDb(client);
+    return {
+      batch: mapExportBatchRow(updRes.rows[0]),
+      batches,
     };
   });
 }

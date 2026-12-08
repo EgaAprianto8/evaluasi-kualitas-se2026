@@ -24,6 +24,36 @@ export function isSameActor(a, b) {
   return Boolean(ca && cb && ca === cb);
 }
 
+/** Checks if candidateName duplicates any existing actor (case-insensitive, trimmed). */
+export function isDuplicateActorName(teamActors = [], candidateName = "", excludeName = "") {
+  const cand = cleanActorName(candidateName).toLowerCase();
+  if (!cand) return false;
+  const excl = cleanActorName(excludeName).toLowerCase();
+  return (teamActors || []).some((m) => {
+    const existing = cleanActorName(typeof m === "string" ? m : m?.name).toLowerCase();
+    return Boolean(existing && existing !== excl && existing === cand);
+  });
+}
+
+/** Places active actor first (for sticky top row) and sorts remaining actors alphabetically. */
+export function sortAndFilterTeamActors(teamActors = [], activeActorName = "", searchQuery = "") {
+  const activeLower = cleanActorName(activeActorName).toLowerCase();
+  const q = cleanActorName(searchQuery).toLowerCase();
+
+  const sorted = [...(teamActors || [])].sort((a, b) => {
+    const aName = String(a?.name || "").trim();
+    const bName = String(b?.name || "").trim();
+    const aActive = Boolean(activeLower && aName.toLowerCase() === activeLower);
+    const bActive = Boolean(activeLower && bName.toLowerCase() === activeLower);
+    if (aActive && !bActive) return -1;
+    if (!aActive && bActive) return 1;
+    return aName.localeCompare(bName, "id", { sensitivity: "base" });
+  });
+
+  if (!q) return sorted;
+  return sorted.filter((m) => String(m?.name || "").toLowerCase().includes(q));
+}
+
 /** True when a record belongs to another specific team member (unclaimed/default rows stay editable). */
 export function isOwnedByOtherActor(ownerName, currentActor) {
   const owner = cleanActorName(ownerName);

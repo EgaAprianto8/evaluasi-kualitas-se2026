@@ -17,6 +17,7 @@ import { useSession } from "@/context/SessionContext";
 import { INPUT_SLOT_LABELS, INPUT_UPLOAD_GUIDE, SE2026_SOURCE_URL } from "@/lib/engines/constants";
 import { fmtRelativeAge, fmtRp, fmtWib, getFileFreshness } from "@/lib/formatters";
 import Badge from "@/components/Badge";
+import PendingExportBanner from "@/components/PendingExportBanner";
 
 /** Groups raw triple Excel headers ("Category | Metric") into clean rows without repetitive pipe prefixes. */
 function groupMonitoringCells(cells = []) {
@@ -129,6 +130,9 @@ export default function HomePage() {
           Unduh Konfirmasi Data (.xlsx)
         </button>
       </div>
+
+      {/* Banner batch menunggu konfirmasi setor */}
+      <PendingExportBanner showHistoryLink={true} />
 
       {/* 4 Kartu Angka Utama */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

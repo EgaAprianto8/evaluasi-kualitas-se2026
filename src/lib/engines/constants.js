@@ -120,6 +120,33 @@ export const STD_VARS = {
 
 export const SE2026_SOURCE_URL = "https://s.bps.go.id/32_KualitasSE2026";
 
+/** Batas jam peringatan batch Menunggu disetor ganda (mudah diubah antara 3-5 jam). */
+export const EXPORT_DUPLICATE_WARN_HOURS = 3;
+
+export const EXPORT_KIND_LABELS = {
+  konfirmasi: "Konfirmasi Data",
+  kbli: "KBLI Terverifikasi",
+  ipas: "Permintaan IPAS",
+};
+
+export const EXPORT_BATCH_STATUS_LABELS = {
+  MENUNGGU_DISETOR: "Menunggu disetor",
+  DISETOR: "Disetor",
+  DIGANTIKAN: "Digantikan",
+  DIBATALKAN: "Dibatalkan",
+};
+
+export const SE2026_PORTAL_LINKS = {
+  panduan: "https://s.bps.go.id/32_KualitasSE2026/i/204",
+  dashboard: "https://s.bps.go.id/32_KualitasSE2026/i/76",
+  kbli: "https://s.bps.go.id/32_KualitasSE2026/i/73",
+  ekstrim: "https://s.bps.go.id/32_KualitasSE2026/i/187",
+  ntb: "https://s.bps.go.id/32_KualitasSE2026/i/75",
+  sosialEkonomi: "https://s.bps.go.id/32_KualitasSE2026/i/205",
+  konfirmasi: "https://s.bps.go.id/32_KualitasSE2026/i/129",
+  ipas: "https://s.bps.go.id/32_KualitasSE2026/i/189",
+};
+
 export const INPUT_SLOT_LABELS = {
   kbli: "Daftar Cek KBLI (.xlsx)",
   ntb: "Tabulasi NTB per KBLI",
@@ -134,6 +161,7 @@ export const INPUT_UPLOAD_GUIDE = [
     key: "kbli",
     label: "Daftar Cek KBLI",
     portalNav: "02. KBLI",
+    portalUrl: SE2026_PORTAL_LINKS.kbli,
     pattern: "<kode_wilayah>.xlsx",
     menu: "Cek KBLI",
     priority: "Utama",
@@ -143,6 +171,7 @@ export const INPUT_UPLOAD_GUIDE = [
     key: "konfirmasi",
     label: "Template Konfirmasi Data",
     portalNav: "06.Usulan Perbaikan",
+    portalUrl: SE2026_PORTAL_LINKS.konfirmasi,
     pattern: "<kode_wilayah>_Konfirmasi_Data.xlsx",
     menu: "Hasil & Export",
     priority: "Utama",
@@ -152,6 +181,7 @@ export const INPUT_UPLOAD_GUIDE = [
     key: "ntb",
     label: "Tabulasi NTB per KBLI",
     portalNav: "04. NTB",
+    portalUrl: SE2026_PORTAL_LINKS.ntb,
     pattern: "<kode_wilayah>_Tabulasi_KBLI_5_Digit_*.xlsx",
     menu: "Minus & Ekstrim",
     priority: "Utama",
@@ -161,6 +191,7 @@ export const INPUT_UPLOAD_GUIDE = [
     key: "ekstrim",
     label: "Data Ekstrim",
     portalNav: "03. Nilai Ekstrim",
+    portalUrl: SE2026_PORTAL_LINKS.ekstrim,
     pattern: "Data_Ekstrim.xlsx",
     menu: "Minus & Ekstrim",
     priority: "Utama",
@@ -170,6 +201,7 @@ export const INPUT_UPLOAD_GUIDE = [
     key: "ipas",
     label: "Permintaan Data (IPAS)",
     portalNav: "07. Permintaan Eksplorasi IPAS",
+    portalUrl: SE2026_PORTAL_LINKS.ipas,
     pattern: "Permintaan_Eksplorasi_data_IPAS.xlsx",
     menu: "Permintaan Data",
     priority: "Opsional",
@@ -179,6 +211,7 @@ export const INPUT_UPLOAD_GUIDE = [
     key: "dashboard",
     label: "Monitoring Sebaran Usaha",
     portalNav: "01. Tabel Dashboard Data Processing → Usaha",
+    portalUrl: SE2026_PORTAL_LINKS.dashboard,
     pattern: "[PUBLIKASI]_1._Sebaran_Usaha_Menurut_Status_Badan_Usaha_*.xlsx",
     menu: "Beranda",
     priority: "Opsional",

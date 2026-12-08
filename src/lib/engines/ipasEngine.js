@@ -3,6 +3,12 @@
 import ExcelJS from "exceljs";
 import { SATKER_CODE } from "./constants.js";
 import { unwrapCell } from "./common.js";
+import { collectCurrentExportItems, resolveCheckMarkerOptions } from "../exportBatchUtils.js";
+import {
+  appendSetorMarkerAndSummarySheets,
+  applyCheckWatermarkSheet,
+  stripExtraExportSheets,
+} from "./exportExcelMarkers.js";
 
 export async function parseIpasWorkbook(arrayBuffer) {
   const wb = new ExcelJS.Workbook();
@@ -49,9 +55,11 @@ export async function parseIpasWorkbook(arrayBuffer) {
   };
 }
 
-export async function exportIpasBuffer(srcBuffer, drafts) {
+export async function exportIpasBuffer(srcBuffer, drafts, options = {}) {
+  const mode = String(options?.mode || "PLAIN").toUpperCase();
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(srcBuffer);
+  stripExtraExportSheets(wb);
   const ws = wb.getWorksheet("Sheet1") || wb.getWorksheet(1);
 
   let lastNum = 0;
@@ -95,6 +103,23 @@ export async function exportIpasBuffer(srcBuffer, drafts) {
     existingRules.add(`${satker}|${rule}`);
     nextRow += 1;
     appended += 1;
+  }
+
+  if (mode === "CEK") {
+    const checkOpts = resolveCheckMarkerOptions({
+      fileKind: "ipas",
+      rawItems: collectCurrentExportItems({ fileKind: "ipas", ipasDrafts: drafts }),
+      options,
+    });
+    applyCheckWatermarkSheet(wb, "ipas", checkOpts);
+  } else if (mode === "SETOR") {
+    appendSetorMarkerAndSummarySheets(wb, {
+      fileKind: "ipas",
+      batch: options.batch || {},
+      markerItems: options.markerItems || [],
+      counts: options.counts || null,
+      byActor: options.byActor || [],
+    });
   }
 
   const buffer = await wb.xlsx.writeBuffer();

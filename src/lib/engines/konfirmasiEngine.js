@@ -3,6 +3,12 @@
 import ExcelJS from "exceljs";
 import { PJK_SHEETS, SATKER_NAME } from "./constants.js";
 import { normalizeCategory, normalizeKbli, routeKbliToPjkSheet, unwrapCell } from "./common.js";
+import { collectCurrentExportItems, resolveCheckMarkerOptions } from "../exportBatchUtils.js";
+import {
+  appendSetorMarkerAndSummarySheets,
+  applyCheckWatermarkSheet,
+  stripExtraExportSheets,
+} from "./exportExcelMarkers.js";
 
 export async function parseKonfirmasiWorkbook(arrayBuffer) {
   const wb = new ExcelJS.Workbook();
@@ -120,14 +126,17 @@ export function validateKonfirmasiDraft(draft, listUbSet, listUmkmSet, existingK
   };
 }
 
-export async function exportKonfirmasiBuffer(srcBuffer, drafts, listUbSet, listUmkmSet) {
+export async function exportKonfirmasiBuffer(srcBuffer, drafts, listUbSet, listUmkmSet, options = {}) {
+  const mode = String(options?.mode || "PLAIN").toUpperCase();
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(srcBuffer);
+  stripExtraExportSheets(wb);
   const meta = await parseKonfirmasiWorkbook(srcBuffer);
   const seenKeys = new Set(meta.existing_keys || []);
 
   const writtenBySheet = {};
   const skipped = [];
+  const writtenDrafts = [];
 
   for (const d of drafts || []) {
     if (d.status === "SKIPPED") continue;
@@ -208,6 +217,24 @@ export async function exportKonfirmasiBuffer(srcBuffer, drafts, listUbSet, listU
 
     if (dedupKey) seenKeys.add(dedupKey);
     writtenBySheet[sn] = (writtenBySheet[sn] || 0) + 1;
+    writtenDrafts.push(d);
+  }
+
+  if (mode === "CEK") {
+    const checkOpts = resolveCheckMarkerOptions({
+      fileKind: "konfirmasi",
+      rawItems: collectCurrentExportItems({ fileKind: "konfirmasi", konfirmasiDrafts: writtenDrafts }),
+      options,
+    });
+    applyCheckWatermarkSheet(wb, "konfirmasi", checkOpts);
+  } else if (mode === "SETOR") {
+    appendSetorMarkerAndSummarySheets(wb, {
+      fileKind: "konfirmasi",
+      batch: options.batch || {},
+      markerItems: options.markerItems || [],
+      counts: options.counts || null,
+      byActor: options.byActor || [],
+    });
   }
 
   const buffer = await wb.xlsx.writeBuffer();

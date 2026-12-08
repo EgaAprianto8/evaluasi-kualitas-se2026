@@ -1,12 +1,13 @@
 "use client";
 
-import { useState } from "react";
-import { CheckCircle2, AlertCircle, UserCheck, UserPlus, Trash2, Check, Edit3 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { CheckCircle2, AlertCircle, UserCheck, UserPlus, Trash2, Check, Edit3, Search } from "lucide-react";
 import { toast } from "sonner";
 import Modal from "@/components/Modal";
 import Badge from "@/components/Badge";
 import UploadGuideList from "@/components/UploadGuideList";
 import { fmtDraftNilai } from "@/lib/formatters";
+import { cleanActorName, isDuplicateActorName, sortAndFilterTeamActors } from "@/lib/syncState";
 import { useSession } from "@/context/SessionContext";
 
 export function PreviewModal() {
@@ -166,10 +167,25 @@ export function ActorSelectModal() {
   } = useSession();
 
   const [newName, setNewName] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
   const [renamingActor, setRenamingActor] = useState("");
   const [renameInput, setRenameInput] = useState("");
   const [busy, setBusy] = useState(false);
   const canDismiss = Boolean(actorName);
+
+  useEffect(() => {
+    if (actorModalOpen) {
+      setSearchQuery("");
+      setRenamingActor("");
+      setRenameInput("");
+    }
+  }, [actorModalOpen]);
+
+  const showSearch = teamActors.length > 7;
+  const displayedActors = useMemo(
+    () => sortAndFilterTeamActors(teamActors, actorName, showSearch ? searchQuery : ""),
+    [teamActors, actorName, showSearch, searchQuery]
+  );
 
   const handleSelect = async (name) => {
     setBusy(true);
@@ -185,9 +201,13 @@ export function ActorSelectModal() {
 
   const handleAdd = async (e) => {
     e.preventDefault();
-    const cleaned = newName.replace(/\s+/g, " ").trim();
+    const cleaned = cleanActorName(newName);
     if (cleaned.length < 2) {
       toast.error("Isi nama pemegang akun minimal 2 huruf.");
+      return;
+    }
+    if (isDuplicateActorName(teamActors, cleaned)) {
+      toast.error(`Nama "${cleaned}" sudah terdaftar di tim (abaikan huruf besar/kecil & spasi).`);
       return;
     }
     setBusy(true);
@@ -222,9 +242,13 @@ export function ActorSelectModal() {
   const handleRenameSubmit = async (e) => {
     e.preventDefault();
     const oldN = renamingActor;
-    const newN = renameInput.replace(/\s+/g, " ").trim();
+    const newN = cleanActorName(renameInput);
     if (newN.length < 2) {
       toast.error("Nama baru minimal 2 huruf.");
+      return;
+    }
+    if (isDuplicateActorName(teamActors, newN, oldN)) {
+      toast.error(`Nama "${newN}" sudah digunakan anggota tim lain.`);
       return;
     }
     setBusy(true);
@@ -240,6 +264,48 @@ export function ActorSelectModal() {
     }
   };
 
+  const addFooter = (
+    <div className="space-y-3">
+      <form onSubmit={handleAdd} className="space-y-2">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+          <UserPlus className="h-3.5 w-3.5 text-orange-600" />
+          Tambah Pemegang Akun
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <input
+            type="text"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="Masukan Nama"
+            maxLength={60}
+            className="min-w-[180px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-orange-400"
+          />
+          <button
+            type="submit"
+            disabled={busy || newName.trim().length < 2}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-orange-700 disabled:opacity-50"
+          >
+            <UserPlus className="h-3.5 w-3.5" />
+            Tambah &amp; Masuk
+          </button>
+        </div>
+      </form>
+
+      {!canDismiss && (
+        <div className="flex items-center justify-between border-t border-slate-200/70 pt-2.5 text-[11px] text-slate-500">
+          <span>Akses halaman dibuka setelah memilih pemegang akun.</span>
+          <button
+            type="button"
+            onClick={logout}
+            className="font-medium text-slate-600 underline hover:text-rose-600"
+          >
+            Keluar Akun
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <Modal
       open={actorModalOpen}
@@ -250,166 +316,143 @@ export function ActorSelectModal() {
       title="Pilih Pemegang Akun"
       subtitle="Pilih nama Anda dari daftar tim atau tambahkan pemegang akun baru untuk melanjutkan."
       maxWidth="max-w-lg"
+      maxHeight="max-h-[80vh]"
+      footer={addFooter}
     >
-      <div className="space-y-4 text-sm">
-        <div>
-          <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-600">
-            <span>Daftar Pemegang Akun ({teamActors.length})</span>
-            {actorName && <Badge tone="emerald">Aktif: {actorName}</Badge>}
-          </div>
+      <div className="space-y-3 text-sm">
+        <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
+          <span>Daftar Pemegang Akun ({teamActors.length})</span>
+          {actorName && <Badge tone="emerald">Aktif: {actorName}</Badge>}
+        </div>
 
-          {teamActors.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-4 text-center text-xs text-slate-500">
-              Belum ada pemegang akun tersimpan di database. Tambahkan nama Anda di bawah ini.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {teamActors.map((member) => {
-                const active =
-                  actorName && member.name.toLowerCase() === actorName.trim().toLowerCase();
-                const isRenamingThis =
-                  renamingActor && renamingActor.toLowerCase() === member.name.toLowerCase();
-                const hasWork = Boolean(member.has_work);
-                return (
-                  <div
-                    key={member.name}
-                    className={`rounded-xl border px-3 py-2.5 transition ${
-                      isRenamingThis ? "sm:col-span-2 " : ""
-                    }${
-                      active
-                        ? "border-orange-400 bg-orange-50/80 shadow-xs"
-                        : "border-slate-200 bg-white hover:border-slate-300"
-                    }`}
-                  >
-                    {isRenamingThis ? (
-                      <form onSubmit={handleRenameSubmit} className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="text"
-                          value={renameInput}
-                          onChange={(e) => setRenameInput(e.target.value)}
-                          placeholder="Nama baru pemegang akun"
-                          maxLength={60}
-                          autoFocus
-                          className="min-w-[140px] flex-1 rounded-lg border border-orange-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-orange-500"
+        {showSearch && (
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari nama pemegang akun..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-800 outline-none focus:border-orange-400 focus:bg-white"
+            />
+          </div>
+        )}
+
+        {teamActors.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-4 text-center text-xs text-slate-500">
+            Belum ada pemegang akun tersimpan di database. Tambahkan nama Anda di bawah ini.
+          </div>
+        ) : displayedActors.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-4 text-center text-xs text-slate-500">
+            Tidak ada nama yang cocok dengan &ldquo;{searchQuery}&rdquo;.
+          </div>
+        ) : (
+          <div className="max-h-[16.5rem] space-y-1.5 overflow-y-auto overflow-x-hidden pr-1">
+            {displayedActors.map((member) => {
+              const active =
+                Boolean(actorName && member.name.toLowerCase() === actorName.trim().toLowerCase());
+              const isRenamingThis =
+                Boolean(renamingActor && renamingActor.toLowerCase() === member.name.toLowerCase());
+              const hasWork = Boolean(member.has_work);
+              return (
+                <div
+                  key={member.name}
+                  className={`flex min-w-0 items-center justify-between gap-2 rounded-xl border px-3 transition ${
+                    isRenamingThis ? "py-2 " : "py-2 "
+                  }${
+                    active
+                      ? "sticky top-0 z-10 border-orange-400 bg-orange-50 shadow-xs"
+                      : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60"
+                  }`}
+                >
+                  {isRenamingThis ? (
+                    <form onSubmit={handleRenameSubmit} className="flex w-full items-center gap-2">
+                      <input
+                        type="text"
+                        value={renameInput}
+                        onChange={(e) => setRenameInput(e.target.value)}
+                        placeholder="Nama baru pemegang akun"
+                        maxLength={60}
+                        className="min-w-0 flex-1 rounded-lg border border-orange-300 bg-white px-2.5 py-1 text-xs text-slate-800 outline-none focus:border-orange-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy || renameInput.trim().length < 2}
+                        className="shrink-0 rounded-lg bg-orange-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
+                      >
+                        Simpan
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setRenamingActor("");
+                          setRenameInput("");
+                        }}
+                        className="shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                      >
+                        Batal
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleSelect(member.name)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <UserCheck
+                          className={`h-4 w-4 shrink-0 ${
+                            active ? "text-orange-600" : "text-slate-400"
+                          }`}
                         />
-                        <button
-                          type="submit"
-                          disabled={busy || renameInput.trim().length < 2}
-                          className="rounded-lg bg-orange-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
-                        >
-                          Simpan
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            setRenamingActor("");
-                            setRenameInput("");
-                          }}
-                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-                        >
-                          Batal
-                        </button>
-                      </form>
-                    ) : (
-                      <div className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleSelect(member.name)}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        >
-                          <UserCheck
-                            className={`h-4 w-4 shrink-0 ${
-                              active ? "text-orange-600" : "text-slate-400"
-                            }`}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-xs font-semibold text-slate-800">
-                                {member.name}
-                              </span>
-                              {active && <Check className="h-3.5 w-3.5 shrink-0 text-orange-600" />}
-                            </div>
-                            {hasWork && (
-                              <div className="text-[10px] text-slate-400">Ada riwayat kerja</div>
-                            )}
-                          </div>
-                        </button>
-                        {active && (
-                          <div className="flex items-center gap-1">
+                        <span className="truncate text-xs font-semibold text-slate-800">
+                          {member.name}
+                        </span>
+                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-orange-600" />}
+                        {hasWork && (
+                          <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                            Ada riwayat
+                          </span>
+                        )}
+                      </button>
+                      {active && (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleStartRename(member.name)}
+                            title={`Ganti nama akun (${member.name})`}
+                            className="rounded-md p-1 text-slate-500 hover:bg-orange-100 hover:text-orange-700"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          {!hasWork && (
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => handleStartRename(member.name)}
-                              title={`Ganti nama akun (${member.name})`}
-                              className="rounded-md p-1 text-slate-500 hover:bg-orange-100 hover:text-orange-700"
+                              onClick={() => handleDelete(member.name)}
+                              title={`Hapus akun Anda (${member.name}) dari daftar`}
+                              className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                             >
-                              <Edit3 className="h-3.5 w-3.5" />
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
-                            {!hasWork && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => handleDelete(member.name)}
-                                title={`Hapus akun Anda (${member.name}) dari daftar`}
-                                className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          {teamActors.length > 0 && (
-            <p className="mt-2 text-[11px] text-slate-400">
-              Akun yang sudah pernah mengerjakan data tidak dapat dihapus demi menjaga riwayat — klik ikon pensil pada akun aktif untuk <b>Ganti Nama</b>.
-            </p>
-          )}
-        </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
-        <form onSubmit={handleAdd} className="rounded-xl border border-slate-200 bg-slate-50/80 p-4">
-          <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-            <UserPlus className="h-3.5 w-3.5 text-orange-600" />
-            Tambah Pemegang Akun
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <input
-              type="text"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="Masukan Nama"
-              maxLength={60}
-              className="min-w-[180px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-orange-400"
-            />
-            <button
-              type="submit"
-              disabled={busy || newName.trim().length < 2}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-orange-700 disabled:opacity-50"
-            >
-              <UserPlus className="h-3.5 w-3.5" />
-              Tambah &amp; Masuk
-            </button>
-          </div>
-        </form>
-
-        {!canDismiss && (
-          <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-[11px] text-slate-500">
-            <span>Akses halaman dibuka setelah memilih pemegang akun.</span>
-            <button
-              type="button"
-              onClick={logout}
-              className="font-medium text-slate-600 underline hover:text-rose-600"
-            >
-              Keluar Akun
-            </button>
-          </div>
+        {teamActors.length > 0 && (
+          <p className="text-[11px] text-slate-400">
+            Akun yang sudah pernah mengerjakan data tidak dapat dihapus — gunakan ikon pensil pada akun aktif untuk <b>Ganti Nama</b>.
+          </p>
         )}
       </div>
     </Modal>

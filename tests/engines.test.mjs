@@ -4,13 +4,25 @@ import path from "node:path";
 import test from "node:test";
 import ExcelJS from "exceljs";
 
-import { detectInputKindByFilename } from "../src/lib/engines/constants.js";
+import { detectInputKindByFilename, EXPORT_DUPLICATE_WARN_HOURS } from "../src/lib/engines/constants.js";
+import {
+  buildExportFileName,
+  canActorManageBatch,
+  classifyBatchItems,
+  collectCurrentExportItems,
+  findLatestDisetorBatch,
+  findNewerPendingBatch,
+  findRecentPendingBatch,
+  sha256Hex,
+} from "../src/lib/exportBatchUtils.js";
 import { normalizeKbli, routeKbliToPjkSheet } from "../src/lib/engines/common.js";
 import { formatKbliKonfirmasiDeskripsi, inferPreferredCategory, searchMasterKbli, searchMasterKbliMulti } from "../src/lib/engines/kbliMaster.js";
 import { parseKbliWorkbook, exportVerifiedKbliBuffer } from "../src/lib/engines/kbliEngine.js";
 import {
   buildDefaultIpasRule,
+  buildEkstrimVariableDeskripsi,
   getChangedSuggestionVars,
+  isKonfirmasiDeskripsiMismatch,
   parseNtbWorkbook,
   parseEkstrimWorkbook,
   simulateHealthyFix,
@@ -25,11 +37,13 @@ import {
   countKbliReviewTabs,
   filterAndSortKbliRows,
   filterDecisionsAgainstSourceDelta,
+  isDuplicateActorName,
   isOwnedByOtherActor,
   isSameActor,
   isValidSlot,
   normalizeActorName,
   removeDraftFromLocalState,
+  sortAndFilterTeamActors,
 } from "../src/lib/syncState.js";
 import { buildProgressMonitor } from "../src/lib/monitorStats.js";
 import { fmtDraftNilai, fmtRelativeAge, getFileFreshness } from "../src/lib/formatters.js";
@@ -1062,4 +1076,391 @@ test("IPAS and Konfirmasi Excel exports store symbolic/formula-prefix free text 
     assert.equal(c.value, expected);
     assert.equal(c.numFmt, "@");
   }
+});
+
+test("Export batch helpers handle BARU/LAMA/REVISI, <3h vs >=3h duplicate warn, ownership, and reverts cleanly", async () => {
+  const { createHash } = await import("node:crypto");
+  assert.equal(sha256Hex("se2026-3206"), createHash("sha256").update("se2026-3206").digest("hex"));
+  assert.equal(EXPORT_DUPLICATE_WARN_HOURS, 3);
+
+  const cekName = buildExportFileName({ fileKind: "konfirmasi", mode: "CEK", date: new Date("2026-12-08T06:00:00Z") });
+  const setorName = buildExportFileName({ fileKind: "kbli", mode: "SETOR", batchNumber: 2, date: new Date("2026-12-08T06:00:00Z") });
+  assert.ok(cekName.endsWith("_CEK.xlsx"));
+  assert.ok(setorName.includes("_Batch-02_"));
+
+  // Duplicate warning: < 3h warns, >= 3h ignores
+  const now = Date.parse("2026-12-08T10:00:00Z");
+  const batches = [
+    { id: "b1", file_kind: "kbli", batch_number: 1, status: "MENUNGGU_DISETOR", downloaded_by_name: "ega", downloaded_at: "2026-12-08T08:30:00Z" },
+    { id: "b2", file_kind: "ipas", batch_number: 1, status: "MENUNGGU_DISETOR", downloaded_by_name: "dummy", downloaded_at: "2026-12-08T07:00:00Z" },
+  ];
+  assert.equal(findRecentPendingBatch({ batches, fileKind: "kbli", nowMs: now })?.id, "b1");
+  assert.equal(findRecentPendingBatch({ batches, fileKind: "ipas", nowMs: now }), null);
+
+  // Strict downloader-only management & newer pending batch detection
+  assert.equal(canActorManageBatch(batches[0], "ega"), true);
+  assert.equal(canActorManageBatch(batches[0], "dummy"), false);
+  const moreBatches = [
+    ...batches,
+    { id: "b3", file_kind: "kbli", batch_number: 2, status: "MENUNGGU_DISETOR", downloaded_by_name: "dummy", downloaded_at: "2026-12-08T09:15:00Z" },
+  ];
+  assert.equal(findNewerPendingBatch({ batches: moreBatches, targetBatch: batches[0] })?.batch_number, 2);
+
+  // Batch #1 Disetor -> items BARU -> then unchanged LAMA, changed REVISI (including revert to original KBLI)
+  const batch1Items = [
+    { row_key: "A1|1", assignment_id: "A1", index1: "1", nama_usaha: "TOKO 1", status_verifikasi: "Sudah Verifikasi (Usulan)", kategori_final: "G", kbli_final: "47211", alasan: "Ubah KBLI", updated_by_name: "ega" },
+    { row_key: "A2|1", assignment_id: "A2", index1: "1", nama_usaha: "TOKO 2", status_verifikasi: "Sudah Verifikasi (Tetap)", kategori_final: "G", kbli_final: "47111", alasan: "Sesuai", updated_by_name: "dummy" },
+  ];
+  const res1 = classifyBatchItems({ fileKind: "kbli", rawItems: batch1Items, lastDisetorItemsMap: new Map() });
+  assert.deepEqual(res1.counts, { BARU: 2, LAMA: 0, REVISI: 0 });
+
+  const disetorMap = new Map(res1.items.map((it) => [it.item_key, it]));
+  // Reverted A1|1 back to original kbli 47111 (Tetap), kept A2|1 unchanged, added A3|1 new
+  const batch2Items = [
+    { row_key: "A1|1", assignment_id: "A1", index1: "1", nama_usaha: "TOKO 1", status_verifikasi: "Sudah Verifikasi (Tetap)", kategori_final: "G", kbli_final: "47111", alasan: "Dikembalikan awal", updated_by_name: "ega" },
+    { row_key: "A2|1", assignment_id: "A2", index1: "1", nama_usaha: "TOKO 2", status_verifikasi: "Sudah Verifikasi (Tetap)", kategori_final: "G", kbli_final: "47111", alasan: "Sesuai", updated_by_name: "dummy" },
+    { row_key: "A3|1", assignment_id: "A3", index1: "1", nama_usaha: "TOKO 3", status_verifikasi: "Sudah Verifikasi (Usulan)", kategori_final: "I", kbli_final: "56101", alasan: "Katering", updated_by_name: "ega" },
+  ];
+  const res2 = classifyBatchItems({ fileKind: "kbli", rawItems: batch2Items, lastDisetorItemsMap: disetorMap });
+  assert.deepEqual(res2.counts, { BARU: 1, LAMA: 1, REVISI: 1 });
+  assert.equal(res2.items.find((x) => x.item_key === "A1|1")?.marker_status, "REVISI");
+  assert.equal(res2.items.find((x) => x.item_key === "A2|1")?.marker_status, "LAMA");
+  assert.equal(res2.items.find((x) => x.item_key === "A3|1")?.marker_status, "BARU");
+});
+
+test("Excel CEK and SETOR modes render BACA DULU, Penanda Baris colors, Ringkasan Ekspor, and Riwayat Perubahan KBLI cleanly", async () => {
+  const wbSrc = new ExcelJS.Workbook();
+  const ws = wbSrc.addWorksheet("Sheet1");
+  const hdr = new Array(28).fill("");
+  hdr[0] = "Assignment ID";
+  hdr[1] = "Index 1";
+  hdr[6] = "Nama Usaha";
+  hdr[14] = "Kategori Asal";
+  hdr[15] = "KBLI Asal";
+  hdr[24] = "Status";
+  hdr[26] = "Kategori Final";
+  hdr[27] = "KBLI Final";
+  ws.addRow(hdr);
+  const r2 = new Array(28).fill("");
+  r2[0] = "ID1";
+  r2[1] = "1";
+  r2[6] = "TOKO SATU";
+  r2[14] = "G";
+  r2[15] = "47111";
+  ws.addRow(r2);
+  const r3 = new Array(28).fill("");
+  r3[0] = "ID2";
+  r3[1] = "1";
+  r3[6] = "TOKO DUA BELUM DICEK";
+  r3[14] = "G";
+  r3[15] = "47112";
+  ws.addRow(r3);
+  const srcBuf = await wbSrc.xlsx.writeBuffer();
+  const parsed = await parseKbliWorkbook(srcBuf);
+
+  const decs = {
+    "ID1|1": { status_verifikasi: "Sudah Verifikasi (Tetap)", kategori_final: "G", kbli_final: "47111", updated_by_name: "ega" },
+  };
+
+  // (a) Mode CEK without any Disetor batch yet: front sheet BACA DULU + Penanda Baris (all BARU, blank Tgl/Batch) + Ringkasan
+  const cekOut = await exportVerifiedKbliBuffer(srcBuf, parsed.records, decs, { mode: "CEK" });
+  const wbCek = new ExcelJS.Workbook();
+  await wbCek.xlsx.load(cekOut.buffer);
+  assert.equal(wbCek.worksheets[0].name, "BACA DULU");
+  assert.equal(wbCek.worksheets[0].getCell("A1").value, "DRAFT - BUKAN UNTUK DISETOR");
+  const bacaNoteNoDisetor = String(wbCek.worksheets[0].getCell("B7").value || "");
+  assert.match(bacaNoteNoDisetor, /Jika belum ada batch Disetor, semua baris berstatus BARU/);
+  assert.equal(wbCek.getWorksheet("Sheet1").getCell(2, 25).value, "Sudah Verifikasi (Tetap)");
+  assert.equal(wbCek.getWorksheet("Sheet1").getCell(3, 25).value, "");
+
+  const penandaCek = wbCek.getWorksheet("Penanda Baris");
+  assert.ok(penandaCek);
+  assert.equal(penandaCek.getCell(2, 2).value, "ID1");
+  assert.equal(penandaCek.getCell(2, 6).value, "BARU");
+  assert.equal(penandaCek.getCell(2, 6).fill.fgColor.argb, "FFDCFCE7");
+  assert.equal(penandaCek.getCell(2, 7).value, "");
+  assert.equal(penandaCek.getCell(2, 8).value, "");
+
+  const ringkasanCek = wbCek.getWorksheet("Ringkasan");
+  assert.ok(ringkasanCek);
+  assert.equal(ringkasanCek.getCell(9, 2).value, 1);
+  assert.equal(ringkasanCek.getCell(9, 3).value, 0);
+  assert.equal(ringkasanCek.getCell(9, 4).value, 0);
+  assert.equal(ringkasanCek.getCell(9, 5).value, 1);
+
+  // Mode SETOR: clean Sheet1/Sudah Diperiksa + Penanda Baris (green/gray/red) + Ringkasan Ekspor + Riwayat Perubahan KBLI
+  const setorOut = await exportVerifiedKbliBuffer(srcBuf, parsed.records, decs, {
+    mode: "SETOR",
+    batch: { batch_number: 1, downloaded_by_name: "ega", downloaded_at: "2026-12-08T06:00:00Z" },
+    markerItems: [
+      { item_key: "ID1|1", id_assignment: "ID1", index_1: "1", label: "TOKO SATU", actor_name: "ega", marker_status: "BARU" },
+    ],
+    counts: { BARU: 1, LAMA: 0, REVISI: 0 },
+    byActor: [{ actor_name: "ega", BARU: 1, LAMA: 0, REVISI: 0, total: 1 }],
+    historyRows: [
+      { assignment_id: "ID1", index1: "1", nama_usaha: "TOKO SATU", kbli_awal: "47111", kategori_awal: "G", kbli_final: "47111", kategori_final: "G", status_verifikasi: "Sudah Verifikasi (Tetap)", alasan: "Sesuai", changed_by_name: "ega", changed_at: "2026-12-08T06:00:00Z" },
+    ],
+  });
+  const wbSetor = new ExcelJS.Workbook();
+  await wbSetor.xlsx.load(setorOut.buffer);
+  assert.equal(wbSetor.getWorksheet("Sheet1").getCell(1, 29).value, null);
+  assert.equal(wbSetor.getWorksheet("Sudah Diperiksa").actualRowCount, 2);
+
+  const penanda = wbSetor.getWorksheet("Penanda Baris");
+  assert.ok(penanda);
+  assert.equal(penanda.getCell(2, 2).value, "ID1");
+  assert.equal(penanda.getCell(2, 6).value, "BARU");
+  assert.equal(penanda.getCell(2, 6).fill.fgColor.argb, "FFDCFCE7");
+
+  const ringkasan = wbSetor.getWorksheet("Ringkasan Ekspor");
+  assert.ok(ringkasan);
+  assert.equal(ringkasan.getCell(9, 2).value, 1);
+
+  const riwayat = wbSetor.getWorksheet("Riwayat Perubahan KBLI");
+  assert.ok(riwayat);
+  assert.equal(riwayat.getCell(2, 4).value, "TOKO SATU");
+  assert.equal(riwayat.getCell(2, 11).value, "ega");
+});
+
+test("Mode CEK computes read-only BARU/LAMA/REVISI from latest Disetor batch across konfirmasi & ipas without mutating batch history", async () => {
+  // (b) Batch #1 Disetor exists; 1 row changed -> REVISI, 1 unchanged -> LAMA, 1 new -> BARU
+  const existingBatches = [
+    {
+      id: "b1",
+      file_kind: "konfirmasi",
+      batch_number: 1,
+      status: "DISETOR",
+      downloaded_by_name: "ega",
+      downloaded_at: "2026-12-08T05:00:00Z",
+      confirmed_at: "2026-12-08T05:10:00Z",
+    },
+    {
+      id: "b2",
+      file_kind: "konfirmasi",
+      batch_number: 2,
+      status: "MENUNGGU_DISETOR",
+      downloaded_by_name: "budi",
+      downloaded_at: "2026-12-08T06:00:00Z",
+      confirmed_at: null,
+    },
+  ];
+  const latestDisetor = findLatestDisetorBatch({ batches: existingBatches, fileKind: "konfirmasi" });
+  assert.equal(latestDisetor?.batch_number, 1);
+
+  const disetorDrafts = [
+    {
+      source: "ekstrim",
+      source_key: "ID1|1",
+      id_assignment: "ID1",
+      index_1: "1",
+      nama_usaha: "USAHA SATU",
+      ub_umkm: "UMKM",
+      variabel: "[Blok II] R26b. Pengeluaran 2025: biaya produksi",
+      deskripsi: "Penyesuaian biaya produksi awal",
+      nilai_usulan: 1000000,
+      target_sheet: "G,H",
+      updated_by_name: "ega",
+    },
+    {
+      source: "ekstrim",
+      source_key: "ID2|1",
+      id_assignment: "ID2",
+      index_1: "1",
+      nama_usaha: "USAHA DUA",
+      ub_umkm: "UMKM",
+      variabel: "[Blok II] R28c. Nilai total aset (31 Des 2025)",
+      deskripsi: "Penyesuaian nilai aset tetap",
+      nilai_usulan: 5000000,
+      target_sheet: "G,H",
+      updated_by_name: "ega",
+    },
+  ];
+  const snap1 = classifyBatchItems({
+    fileKind: "konfirmasi",
+    rawItems: collectCurrentExportItems({ fileKind: "konfirmasi", konfirmasiDrafts: disetorDrafts }),
+    lastDisetorItemsMap: new Map(),
+  });
+  const disetorMap = new Map(snap1.items.map((x) => [x.item_key, x]));
+
+  const currentDrafts = [
+    { ...disetorDrafts[0], nilai_usulan: 2200000 }, // changed -> REVISI
+    disetorDrafts[1], // unchanged -> LAMA
+    {
+      source: "ekstrim",
+      source_key: "ID3|1",
+      id_assignment: "ID3",
+      index_1: "1",
+      nama_usaha: "USAHA TIGA BARU",
+      ub_umkm: "UMKM",
+      variabel: "[Blok II] R24c1. Total pekerja (laki-laki + perempuan)",
+      deskripsi: "Jumlah pekerja disarankan menjadi 4 orang.",
+      nilai_usulan: 4,
+      target_sheet: "G,H",
+      updated_by_name: "budi",
+    }, // new -> BARU
+  ];
+
+  const wbSrcKonf = new ExcelJS.Workbook();
+  const wsGH = wbSrcKonf.addWorksheet("G,H");
+  wsGH.addRow(["A", "Kab", "Kec", "Desa", "SLS", "SubSLS", "ID", "Idx1", "CID", "Nama", "UB", "Var", "Desc", "Val", "TL"]);
+  wsGH.addRow(["No"]);
+  const srcKonfBuf = await wbSrcKonf.xlsx.writeBuffer();
+
+  const snapshotBatchesBefore = JSON.stringify(existingBatches);
+  const cekKonf = await exportKonfirmasiBuffer(srcKonfBuf, currentDrafts, new Set(), new Set(), {
+    mode: "CEK",
+    lastDisetorItemsMap: disetorMap,
+    lastDisetorBatch: latestDisetor,
+  });
+  // (c) Verify read-only CEK mode did not mutate batch list or batch numbering
+  assert.equal(JSON.stringify(existingBatches), snapshotBatchesBefore);
+  assert.equal(Math.max(...existingBatches.map((b) => b.batch_number)) + 1, 3);
+
+  const wbKonfCek = new ExcelJS.Workbook();
+  await wbKonfCek.xlsx.load(cekKonf.buffer);
+  assert.equal(wbKonfCek.worksheets[0].name, "BACA DULU");
+  assert.match(String(wbKonfCek.worksheets[0].getCell("B7").value || ""), /batch Disetor terakhir \(#1,/);
+  assert.equal(wbKonfCek.getWorksheet("G,H").getCell(3, 14).value, 2200000);
+
+  const penandaKonf = wbKonfCek.getWorksheet("Penanda Baris");
+  assert.ok(penandaKonf);
+  // Row 2: REVISI (red fill, Batch #1 + Tgl Ekspor filled)
+  assert.equal(penandaKonf.getCell(2, 6).value, "REVISI");
+  assert.equal(penandaKonf.getCell(2, 6).fill.fgColor.argb, "FFFEE2E2");
+  assert.equal(penandaKonf.getCell(2, 8).value, "Batch #1");
+  assert.ok(String(penandaKonf.getCell(2, 7).value || "").includes("Des 2026"));
+  // Row 3: LAMA (gray fill, Batch #1 + Tgl Ekspor filled)
+  assert.equal(penandaKonf.getCell(3, 6).value, "LAMA");
+  assert.equal(penandaKonf.getCell(3, 6).fill.fgColor.argb, "FFE2E8F0");
+  assert.equal(penandaKonf.getCell(3, 8).value, "Batch #1");
+  assert.ok(String(penandaKonf.getCell(3, 7).value || "").includes("Des 2026"));
+  // Row 4: BARU (green fill, Tgl Ekspor & Batch blank)
+  assert.equal(penandaKonf.getCell(4, 6).value, "BARU");
+  assert.equal(penandaKonf.getCell(4, 6).fill.fgColor.argb, "FFDCFCE7");
+  assert.equal(penandaKonf.getCell(4, 7).value, "");
+  assert.equal(penandaKonf.getCell(4, 8).value, "");
+
+  const ringkasanKonf = wbKonfCek.getWorksheet("Ringkasan");
+  assert.ok(ringkasanKonf);
+  assert.equal(ringkasanKonf.getCell(9, 2).value, 1); // BARU
+  assert.equal(ringkasanKonf.getCell(9, 3).value, 1); // LAMA
+  assert.equal(ringkasanKonf.getCell(9, 4).value, 1); // REVISI
+  assert.equal(ringkasanKonf.getCell(9, 5).value, 3); // Total
+
+  // Also verify IPAS CEK export includes BACA DULU, Penanda Baris, Ringkasan
+  const wbSrcIpas = new ExcelJS.Workbook();
+  const wsIpas = wbSrcIpas.addWorksheet("Sheet1");
+  wsIpas.addRow(["No", "Nama", "Kab", "Desk", "Var", "Rule"]);
+  const srcIpasBuf = await wbSrcIpas.xlsx.writeBuffer();
+  const ipasCek = await exportIpasBuffer(
+    srcIpasBuf,
+    [{ id: "ip1", satker: "3206", deskripsi: "Uji IPAS", variabel: "semua variabel", rule: "> 0", created_by_name: "ega" }],
+    { mode: "CEK" }
+  );
+  const wbIpasCek = new ExcelJS.Workbook();
+  await wbIpasCek.xlsx.load(ipasCek.buffer);
+  assert.equal(wbIpasCek.worksheets[0].name, "BACA DULU");
+  assert.equal(wbIpasCek.getWorksheet("Penanda Baris").getCell(2, 6).value, "BARU");
+  assert.equal(wbIpasCek.getWorksheet("Penanda Baris").getCell(2, 7).value, "");
+  assert.equal(wbIpasCek.getWorksheet("Penanda Baris").getCell(2, 8).value, "");
+  assert.equal(wbIpasCek.getWorksheet("Ringkasan").getCell(9, 2).value, 1);
+});
+
+test("Team actor modal helpers keep active actor first, sort alphabetically, filter, and prevent case/space duplicates", () => {
+  const list = [
+    { name: "Zara", has_work: false },
+    { name: "ega", has_work: true },
+    { name: "Budi Santoso", has_work: true },
+    { name: "Andi", has_work: false },
+  ];
+  const sorted = sortAndFilterTeamActors(list, "ega", "");
+  assert.deepEqual(
+    sorted.map((x) => x.name),
+    ["ega", "Andi", "Budi Santoso", "Zara"]
+  );
+  const searched = sortAndFilterTeamActors(list, "ega", "budi");
+  assert.deepEqual(
+    searched.map((x) => x.name),
+    ["Budi Santoso"]
+  );
+
+  assert.equal(isDuplicateActorName(list, "  EGA  "), true);
+  assert.equal(isDuplicateActorName(list, "  budi   santoso "), true);
+  assert.equal(isDuplicateActorName(list, "Budi", "Zara"), false);
+  assert.equal(isDuplicateActorName(list, "  ega ", "ega"), false);
+});
+
+test("buildEkstrimVariableDeskripsi assigns relevant descriptions per variable and rejects leaked worker notes", () => {
+  const orig = {
+    kategori: "G",
+    kbli_akhir: "45201",
+    skala_usaha: "Mikro",
+    tk_laki: 4000000,
+    tk_pr: 0,
+    total_tk_jk: 4000000,
+    pendapatan_utama_tahun: 50000000,
+    biaya_produksi_tahun: 18000000,
+    biaya_pembelian_tahun: 0,
+    biaya_operasional_tahun: 2000000,
+    biaya_upah_tahun: 0,
+    total_aset_tahun: 5000000,
+  };
+  const sim = simulateHealthyFix(orig);
+  const changed = getChangedSuggestionVars(orig, sim);
+  assert.ok(changed.includes("tk_total"));
+  assert.ok(changed.includes("biaya_produksi"));
+  assert.ok(changed.includes("biaya_pembelian"));
+  assert.ok(changed.includes("total_aset"));
+
+  const leakedWorkerMsg = "Jumlah pekerja tidak wajar (4.000.000 orang) disarankan menjadi 4 orang.";
+  assert.equal(isKonfirmasiDeskripsiMismatch("[Blok II] R26b. Pengeluaran 2025: biaya produksi", leakedWorkerMsg), true);
+  assert.equal(isKonfirmasiDeskripsiMismatch("[Blok II] R28c. Nilai total aset (31 Des 2025)", leakedWorkerMsg), true);
+  assert.equal(isKonfirmasiDeskripsiMismatch("[Blok II] R26c. Pengeluaran 2025: biaya pembelian barang yang terjual", leakedWorkerMsg), true);
+  assert.equal(isKonfirmasiDeskripsiMismatch("[Blok II] R24c1. Total pekerja (laki-laki + perempuan)", leakedWorkerMsg), false);
+
+  const descTkTotal = buildEkstrimVariableDeskripsi({
+    varKey: "tk_total",
+    variabel: "[Blok II] R24c1. Total pekerja (laki-laki + perempuan)",
+    origRec: orig,
+    sim,
+    origVal: orig.total_tk_jk,
+    nextVal: sim.total_tk_jk,
+    customNote: leakedWorkerMsg,
+  });
+  const descProd = buildEkstrimVariableDeskripsi({
+    varKey: "biaya_produksi",
+    variabel: "[Blok II] R26b. Pengeluaran 2025: biaya produksi",
+    origRec: orig,
+    sim,
+    origVal: orig.biaya_produksi_tahun,
+    nextVal: sim.biaya_produksi_tahun,
+    customNote: leakedWorkerMsg,
+  });
+  const descBeli = buildEkstrimVariableDeskripsi({
+    varKey: "biaya_pembelian",
+    variabel: "[Blok II] R26c. Pengeluaran 2025: biaya pembelian barang yang terjual",
+    origRec: orig,
+    sim,
+    origVal: orig.biaya_pembelian_tahun,
+    nextVal: sim.biaya_pembelian_tahun,
+    customNote: leakedWorkerMsg,
+  });
+  const descAset = buildEkstrimVariableDeskripsi({
+    varKey: "total_aset",
+    variabel: "[Blok II] R28c. Nilai total aset (31 Des 2025)",
+    origRec: orig,
+    sim,
+    origVal: orig.total_aset_tahun,
+    nextVal: sim.total_aset_tahun,
+    customNote: "Konfirmasi pemilik bengkel",
+  });
+
+  assert.match(descTkTotal, /pekerja/i);
+  assert.doesNotMatch(descProd, /Jumlah pekerja tidak wajar/i);
+  assert.match(descProd, /produksi/i);
+  assert.doesNotMatch(descBeli, /Jumlah pekerja tidak wajar/i);
+  assert.match(descBeli, /pembelian/i);
+  assert.doesNotMatch(descAset, /Jumlah pekerja tidak wajar/i);
+  assert.match(descAset, /aset/i);
+  assert.match(descAset, /Catatan: Konfirmasi pemilik bengkel/);
 });

@@ -57,7 +57,20 @@ export default function UploadGuideList({ inputsStatus = null, compact = false, 
                 </div>
                 {item.portalNav && (
                   <div className="text-[11px] text-orange-800">
-                    Ambil di portal menu: <span className="font-semibold">{item.portalNav}</span>
+                    Ambil di portal menu:{" "}
+                    {item.portalUrl ? (
+                      <a
+                        href={item.portalUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-orange-700 underline-offset-2 hover:underline"
+                      >
+                        {item.portalNav}
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ) : (
+                      <span className="font-semibold">{item.portalNav}</span>
+                    )}
                   </div>
                 )}
                 <div className="text-[11px] text-slate-500">

@@ -1,13 +1,15 @@
 "use client";
 
-import { useState } from "react";
-import { Download, CheckCircle2, AlertCircle, Trash2, Upload, Eye, Lock, ChevronDown, ChevronUp } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Download, CheckCircle2, AlertCircle, Trash2, Upload, Eye, Lock, ChevronDown, ChevronUp, ExternalLink, History, FileSpreadsheet } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
+import { SE2026_PORTAL_LINKS, SE2026_SOURCE_URL } from "@/lib/engines/constants";
 import { getMasterKbliItem } from "@/lib/engines/kbliMaster";
 import { isOwnedByOtherActor } from "@/lib/syncState";
 import { fmtDraftNilai, fmtWib } from "@/lib/formatters";
 import Badge from "@/components/Badge";
+import ExportHistoryTab from "@/components/ExportHistoryTab";
 import Modal from "@/components/Modal";
 import TablePagination from "@/components/TablePagination";
 
@@ -66,11 +68,23 @@ function KbliInfoBox({ info, tone = "slate" }) {
 
 export default function ExportPage() {
   const { summary, deleteKonfirmasiDraft, triggerExport, loadSingleSlotFile } = useSession();
+  const [activeTab, setActiveTab] = useState("export");
   const [selectedSheet, setSelectedSheet] = useState("");
   const [showExisting, setShowExisting] = useState(false);
   const [detailDraft, setDetailDraft] = useState(null);
   const [draftPage, setDraftPage] = useState(1);
   const [draftPageSize, setDraftPageSize] = useState(25);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("tab") === "history") {
+      setActiveTab("history");
+    }
+  }, []);
+
+  const exportBatches = summary?.datasets?.exportBatches || [];
+  const pendingBatchCount = exportBatches.filter((b) => b.status === "MENUNGGU_DISETOR").length;
 
   const sheets = summary?.constants?.pjk_sheets || [];
   const allDrafts = summary?.datasets?.konfirmasiDrafts || [];
@@ -100,18 +114,93 @@ export default function ExportPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900">Hasil &amp; Export File</h1>
-        <p className="mt-0.5 text-sm text-slate-500">
-          Kumpulan perbaikan siap diunduh menjadi file Excel resmi sesuai template Provinsi.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Hasil &amp; Export File</h1>
+          <p className="mt-0.5 text-sm text-slate-500">
+            Kumpulan perbaikan siap diunduh menjadi file Excel resmi sesuai template Provinsi.
+          </p>
+        </div>
+        <a
+          href={SE2026_SOURCE_URL}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-800"
+        >
+          Portal Utama SE2026
+          <ExternalLink className="h-3.5 w-3.5" />
+        </a>
       </div>
+
+      {/* Tab Halaman: Export File vs Riwayat Unduh & Status Setor */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <button
+          type="button"
+          onClick={() => setActiveTab("export")}
+          className={`flex items-center justify-between rounded-2xl border px-4 py-3 text-left transition ${
+            activeTab === "export"
+              ? "border-orange-500 bg-orange-50/75 shadow-sm ring-1 ring-orange-500/20"
+              : "border-slate-200 bg-white hover:border-slate-300"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            <FileSpreadsheet className={`h-4 w-4 ${activeTab === "export" ? "text-orange-600" : "text-slate-400"}`} />
+            <div>
+              <div className="text-xs font-bold text-slate-900">Export File &amp; Draft Konfirmasi</div>
+              <div className="text-[11px] text-slate-500">Unduh file cek/setor &amp; periksa antrean usulan</div>
+            </div>
+          </div>
+          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+            {allDrafts.length} draft
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("history")}
+          className={`flex items-center justify-between rounded-2xl border px-4 py-3 text-left transition ${
+            activeTab === "history"
+              ? "border-orange-500 bg-orange-50/75 shadow-sm ring-1 ring-orange-500/20"
+              : "border-slate-200 bg-white hover:border-slate-300"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            <History className={`h-4 w-4 ${activeTab === "history" ? "text-orange-600" : "text-slate-400"}`} />
+            <div>
+              <div className="text-xs font-bold text-slate-900">Riwayat Unduh &amp; Status Setor</div>
+              <div className="text-[11px] text-slate-500">Lacak batch setor, konfirmasi, atau batalkan</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {pendingBatchCount > 0 && (
+              <Badge tone="amber">{pendingBatchCount} menunggu</Badge>
+            )}
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+              {exportBatches.length} batch
+            </span>
+          </div>
+        </button>
+      </div>
+
+      {activeTab === "history" ? (
+        <ExportHistoryTab />
+      ) : (
+        <>
 
       {!hasKonfTemplate && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-orange-200 bg-orange-50/70 p-4 text-xs">
           <div className="text-slate-700">
             <span className="font-semibold text-slate-900">Template Konfirmasi Data belum dimuat.</span>{" "}
-            Unduh dari portal menu <b>06.Usulan Perbaikan</b> lalu unggah di sini agar hasil verifikasi siap diekspor.
+            Unduh dari portal menu{" "}
+            <a
+              href={SE2026_PORTAL_LINKS.konfirmasi}
+              target="_blank"
+              rel="noreferrer"
+              className="font-semibold text-orange-700 underline-offset-2 hover:underline"
+            >
+              06.Usulan Perbaikan
+            </a>{" "}
+            lalu unggah di sini agar hasil verifikasi siap diekspor.
           </div>
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
             <Upload className="h-3.5 w-3.5" /> Upload Konfirmasi Data (.xlsx)
@@ -137,14 +226,25 @@ export default function ExportPage() {
               {allDrafts.length} baris baru otomatis dipisahkan per sheet sektor.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => triggerExport("konfirmasi")}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-orange-700"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Unduh Konfirmasi Data (.xlsx)
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => triggerExport("konfirmasi")}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-orange-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-orange-700"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Unduh Konfirmasi Data (.xlsx)
+            </button>
+            <a
+              href={SE2026_PORTAL_LINKS.konfirmasi}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-800"
+            >
+              Buka 06.Usulan Perbaikan (Portal)
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
         </div>
 
         <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5">
@@ -159,14 +259,25 @@ export default function ExportPage() {
               })()}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => triggerExport("kbli")}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-orange-300 bg-orange-50/70 px-3.5 py-2.5 text-xs font-semibold text-orange-800 hover:bg-orange-100"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Unduh KBLI Terverifikasi (.xlsx)
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => triggerExport("kbli")}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-orange-300 bg-orange-50/70 px-3.5 py-2.5 text-xs font-semibold text-orange-800 hover:bg-orange-100"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Unduh KBLI Terverifikasi (.xlsx)
+            </button>
+            <a
+              href={SE2026_PORTAL_LINKS.kbli}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-800"
+            >
+              Buka 02. KBLI (Portal)
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
         </div>
 
         <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5">
@@ -176,14 +287,25 @@ export default function ExportPage() {
               {summary?.ipas?.drafts_count || 0} permintaan penarikan data baru untuk Tim IT Provinsi.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => triggerExport("ipas")}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-orange-300 bg-orange-50/70 px-3.5 py-2.5 text-xs font-semibold text-orange-800 hover:bg-orange-100"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Unduh Permintaan IPAS (.xlsx)
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => triggerExport("ipas")}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-orange-300 bg-orange-50/70 px-3.5 py-2.5 text-xs font-semibold text-orange-800 hover:bg-orange-100"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Unduh Permintaan IPAS (.xlsx)
+            </button>
+            <a
+              href={SE2026_PORTAL_LINKS.ipas}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-800"
+            >
+              Buka 07. Permintaan IPAS (Portal)
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
         </div>
       </div>
 
@@ -399,6 +521,8 @@ export default function ExportPage() {
           </div>
         )}
       </section>
+        </>
+      )}
 
       <Modal
         open={Boolean(detailDraft)}

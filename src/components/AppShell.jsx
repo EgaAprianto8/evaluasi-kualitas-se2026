@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { useSession } from "@/context/SessionContext";
 import { ActorSelectModal, GuideModal, PreviewModal } from "@/components/AppModals";
+import ExportWorkflowModal from "@/components/ExportWorkflowModal";
 import { fmtWib } from "@/lib/formatters";
 
 const NAV_ITEMS = [
@@ -304,6 +305,7 @@ export default function AppShell({ children }) {
       <ActorSelectModal />
       <PreviewModal />
       <GuideModal />
+      <ExportWorkflowModal />
     </div>
   );
 }
