@@ -13,6 +13,7 @@ import {
   STD_VARS,
 } from "@/lib/engines/constants";
 import { normalizeCategory, normalizeKbli, routeKbliToPjkSheet } from "@/lib/engines/common";
+import { formatKbliKonfirmasiDeskripsi } from "@/lib/engines/kbliMaster";
 import { exportVerifiedKbliBuffer, KBLI_ENGINE_VERSION, parseKbliWorkbook } from "@/lib/engines/kbliEngine";
 import {
   exportKonfirmasiBuffer,
@@ -603,7 +604,7 @@ export function SessionProvider({ children }) {
       nama_usaha: rec.nama_usaha,
       ub_umkm: ubUmkm,
       variabel: varKbli,
-      deskripsi: `${dec.remark_code || "#DC_01"}: ${dec.alasan || `Perbaikan KBLI dari ${rec.kbli_asal} ke ${kbliF}`}`,
+      deskripsi: formatKbliKonfirmasiDeskripsi({ rec, kbliFinal: kbliF, alasan: dec.alasan }),
       nilai_asal: rec.kbli_asal || rec.kbli_asal_raw || "",
       nilai_usulan: kbliF,
       tindak_lanjut: "Belum",
@@ -1073,6 +1074,49 @@ export function SessionProvider({ children }) {
     [actorName, ipasDrafts, recordLocalLog]
   );
 
+  const addIpasDraftsBatch = useCallback(
+    async (items = []) => {
+      const actor = normalizeActorName(actorName);
+      const nowIso = new Date().toISOString();
+      const seen = new Set(ipasDrafts.map((d) => `${d.satker || SATKER_CODE}|${String(d.rule || "").trim()}`));
+      const toCreate = [];
+      for (const item of items || []) {
+        const satker = String(item?.satker || SATKER_CODE).trim();
+        const rule = String(item?.rule || "").trim();
+        const key = `${satker}|${rule}`;
+        if (!rule || seen.has(key)) continue;
+        seen.add(key);
+        toCreate.push({
+          id: item.id || makeSyncId("ipas"),
+          nama: item.nama || actor,
+          satker,
+          deskripsi: item.deskripsi || "",
+          variabel: item.variabel || "semua variabel",
+          rule,
+          created_by_name: actor,
+          created_at: nowIso,
+        });
+      }
+      if (toCreate.length === 0) return { added: 0 };
+
+      const prevIpas = ipasDrafts;
+      setIpasDrafts([...prevIpas, ...toCreate]);
+
+      try {
+        const res = await apiJson("/api/sync/ipas", {
+          method: "POST",
+          body: JSON.stringify({ drafts: toCreate, actor_name: actor }),
+        });
+        recordLocalLog("ipas", `Tambah ${res.added?.length || toCreate.length} permintaan IPAS sekaligus`, res.updated_at, actor);
+        return { added: res.added?.length || toCreate.length };
+      } catch (err) {
+        setIpasDrafts(prevIpas);
+        throw err;
+      }
+    },
+    [actorName, ipasDrafts, recordLocalLog]
+  );
+
   const deleteIpasDraft = useCallback(
     async (id) => {
       const actor = normalizeActorName(actorName);
@@ -1501,6 +1545,7 @@ export function SessionProvider({ children }) {
         upsertKonfirmasiDraftsBatch,
         deleteKonfirmasiDraft,
         addIpasDraft,
+        addIpasDraftsBatch,
         deleteIpasDraft,
         logout,
       }}

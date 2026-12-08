@@ -77,6 +77,8 @@ export async function parseNtbWorkbook(arrayBuffer) {
     small_usaha_minus_count: 0,
     double_count_count: 0,
     zero_tk_count: 0,
+    zero_aset_count: 0,
+    empty_kbli_count: 0,
     out_of_range_count: 0,
     total_ntb_minus_value: 0,
   };
@@ -138,6 +140,14 @@ export async function parseNtbWorkbook(arrayBuffer) {
       flags.push("TK_NOL");
       summary.zero_tk_count += 1;
     }
+    if (totAset === 0 && totPend > 0) {
+      flags.push("ASET_NOL");
+      summary.zero_aset_count += 1;
+    }
+    if (!kbli) {
+      flags.push("KBLI_KOSONG");
+      summary.empty_kbli_count += 1;
+    }
     if (kbli === "56290" && totPeng > 0) {
       const mbg = totPend / totPeng;
       if (mbg < 1.15 || mbg > 1.2) flags.push("MBG_RASIO_LUAR_1.15_1.20");
@@ -167,6 +177,7 @@ export async function parseNtbWorkbook(arrayBuffer) {
       : null;
 
     items.push({
+      row_key: kbli || `ROW_${rowNumber}`,
       kbli,
       kategori: kat,
       judul,
@@ -189,13 +200,16 @@ export async function parseNtbWorkbook(arrayBuffer) {
       flags,
       suggestion,
       suggested_pjk_sheet: routing.sheet,
-      ipas_rule:
-        `Kab. Tasikmalaya (${SATKER_CODE}), KBLI ${kbli}` +
-        (flags.includes("KEMBAR_PROD_BELI")
-          ? " — usaha dengan biaya produksi dan biaya pembelian sama/kembar"
-          : ntb < 0
-            ? " — usaha dengan total biaya lebih besar daripada pendapatan (NTB minus)"
-            : ""),
+      ipas_rule: !kbli
+        ? `Kab. Tasikmalaya (${SATKER_CODE}), usaha yang kode KBLI-nya masih kosong/null`
+        : `Kab. Tasikmalaya (${SATKER_CODE}), KBLI ${kbli}` +
+          (flags.includes("KEMBAR_PROD_BELI")
+            ? " — usaha dengan biaya produksi dan biaya pembelian sama/kembar"
+            : ntb < 0
+              ? " — usaha dengan total biaya lebih besar daripada pendapatan (NTB minus)"
+              : flags.includes("ASET_NOL")
+                ? " — usaha berpendapatan tetapi nilai aset masih 0"
+                : ""),
     });
   });
 

@@ -1,11 +1,11 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Check, Edit3, ExternalLink, Eye, Search, Lock, Undo2, X } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, ChevronUp, Edit3, Eye, Search, Lock, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
 import { NTB_RATIO_RANGES } from "@/lib/engines/constants";
-import { inferPreferredCategory, searchMasterKbli } from "@/lib/engines/kbliMaster";
+import { formatKbliKonfirmasiDeskripsi, getMasterKbliItem, inferPreferredCategory, searchMasterKbli } from "@/lib/engines/kbliMaster";
 import { fmtRelativeAge, fmtWib, KBLI_ERROR_LABEL, KBLI_TIER_LABEL } from "@/lib/formatters";
 import { countKbliReviewTabs, filterAndSortKbliRows, isOwnedByOtherActor } from "@/lib/syncState";
 import Badge from "@/components/Badge";
@@ -52,6 +52,8 @@ export default function KbliPage() {
   const [syncKonf, setSyncKonf] = useState(true);
   const [masterQuery, setMasterQuery] = useState("");
   const [masterKat, setMasterKat] = useState("");
+  const [showMasterSearch, setShowMasterSearch] = useState(false);
+  const [showFullScope, setShowFullScope] = useState(false);
 
   const allRecords = summary?.datasets?.kbliRecords || [];
   const currentActor = summary?.actor_name || "";
@@ -262,16 +264,20 @@ export default function KbliPage() {
       row.allowed_cats
     );
     setActiveRow(row);
-    setFinalKbli(dec?.kbli_final || row.rec_kbli || row.kbli_asal || "");
+    const initialCode = dec?.kbli_final || row.rec_kbli || row.kbli_asal || "";
+    setFinalKbli(initialCode);
     setFinalKat(dec?.kategori_final || row.rec_kategori || row.kategori_asal || "");
     setRemarkCode(dec?.remark_code || "#DC_01");
-    setAlasan(dec?.alasan || row.rec_judul || row.rec_reason || "");
+    setAlasan(
+      dec?.alasan ||
+        formatKbliKonfirmasiDeskripsi({ rec: row, kbliFinal: initialCode, alasan: row.rec_reason })
+    );
     setSyncKonf(dec ? Boolean(dec.sync_konfirmasi) : true);
     setMasterKat(autoKat);
     setMasterQuery([row.kegiatan, row.produk].filter(Boolean).join(" ") || row.nama_usaha || "");
+    setShowMasterSearch(!row.rec_kbli && (!row.saran || row.saran.length === 0));
+    setShowFullScope(false);
   };
-
-  const remarkMap = summary?.constants?.remark_codes || {};
 
   return (
     <div className="space-y-5">
@@ -781,273 +787,477 @@ export default function KbliPage() {
             ? `${activeRow.nama_usaha} (${activeRow.nama_komersial})`
             : activeRow?.nama_usaha || "Detail KBLI"
         }
-        subtitle={`Kode Awal: ${activeRow?.kategori_asal || "?"} ${activeRow?.kbli_asal_raw || "-"}`}
+        subtitle={
+          activeRow
+            ? `${KBLI_ERROR_LABEL[activeRow.jenis_error] || "Pengecekan KBLI"}${activeRow.excel_row ? ` · Baris ${activeRow.excel_row}` : ""}${activeRow.index1 ? ` · Idx ${activeRow.index1}` : ""}`
+            : ""
+        }
         maxWidth="max-w-3xl"
+        footer={
+          activeRow && (() => {
+            const footerLocked =
+              activeRow.decision && isOwnedByOtherActor(activeRow.decision.updated_by_name, currentActor);
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  {activeRow.decision && !footerLocked && (
+                    <button
+                      type="button"
+                      onClick={() => handleUndoDecision(activeRow)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 font-medium text-rose-700 hover:bg-rose-100"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" /> Batalkan Cek
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveRow(null)}
+                    className="rounded-xl border border-slate-200 bg-white px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    {footerLocked ? "Tutup" : "Batal"}
+                  </button>
+                  {!footerLocked && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSaveDecision(
+                          activeRow,
+                          finalKbli,
+                          finalKat,
+                          finalKbli === activeRow.kbli_asal
+                            ? "Sudah Verifikasi (Tetap)"
+                            : "Sudah Verifikasi (Usulan)",
+                          remarkCode,
+                          alasan,
+                          syncKonf
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-4 py-2 font-semibold text-white shadow-sm hover:bg-orange-700"
+                    >
+                      <Check className="h-3.5 w-3.5" /> Simpan Keputusan
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()
+        }
       >
         {activeRow && (() => {
           const modalLockedOwner =
             activeRow.decision && isOwnedByOtherActor(activeRow.decision.updated_by_name, currentActor)
               ? activeRow.decision.updated_by_name
               : "";
+          const asalInfo = getMasterKbliItem(activeRow.kbli_asal);
+          const finalInfo = getMasterKbliItem(finalKbli);
+          const isChanged = Boolean(finalKbli && finalKbli !== activeRow.kbli_asal);
+
+          const genaiFlagBadge = (() => {
+            if (activeRow.flag_genai === "SESUAI") {
+              return { label: "GenAI: Sesuai", color: "emerald" };
+            }
+            if (activeRow.flag_genai === "TIDAK_SESUAI") {
+              return { label: "GenAI: Tidak Sesuai", color: "rose" };
+            }
+            if (activeRow.flag_genai === "AMBIGU") {
+              return { label: "GenAI: Ambigu", color: "amber" };
+            }
+            return null;
+          })();
+
+          const saranRankByCode = new Map(
+            (activeRow.saran || []).map((s) => [String(s.kode || "").trim(), s.rank])
+          );
+
+          const quickOptions = [];
+          const seenCodes = new Set();
+          const pushOption = (kode, kategori, judul, deskripsi, tag) => {
+            const cleanKode = String(kode || "").trim();
+            if (!cleanKode || seenCodes.has(cleanKode)) return;
+            seenCodes.add(cleanKode);
+            const master = getMasterKbliItem(cleanKode);
+            quickOptions.push({
+              kode: cleanKode,
+              kategori: kategori || master?.kategori || "",
+              judul: judul || master?.judul || "",
+              deskripsi: deskripsi || master?.deskripsi || "",
+              tag,
+            });
+          };
+          if (activeRow.rec_kbli) {
+            const gRank = saranRankByCode.get(String(activeRow.rec_kbli).trim());
+            pushOption(
+              activeRow.rec_kbli,
+              activeRow.rec_kategori,
+              activeRow.rec_judul,
+              activeRow.rec_deskripsi,
+              gRank ? `Rekomendasi Utama · GenAI #${gRank}` : "Rekomendasi Utama"
+            );
+          }
+          if (activeRow.alt_kbli) {
+            const gRank = saranRankByCode.get(String(activeRow.alt_kbli).trim());
+            pushOption(
+              activeRow.alt_kbli,
+              activeRow.alt_kategori,
+              activeRow.alt_judul,
+              "",
+              gRank ? `Alternatif · GenAI #${gRank}` : "Alternatif Sistem"
+            );
+          }
+          for (const s of activeRow.saran || []) {
+            pushOption(s.kode, s.kategori, s.judul, "", `GenAI #${s.rank}`);
+          }
+
+          const buildAutoTemplate = (kode, judul) =>
+            formatKbliKonfirmasiDeskripsi({
+              rec: activeRow,
+              kbliFinal: kode,
+              alasan: judul || "",
+            });
+
+          const autoTemplateCurrent = buildAutoTemplate(finalKbli, finalInfo?.judul || "");
+
+          const selectCandidate = (kode, kat, judul) => {
+            if (modalLockedOwner) return;
+            setFinalKbli(kode);
+            if (kat) setFinalKat(kat);
+            setAlasan(buildAutoTemplate(kode, judul));
+          };
+
           return (
-          <div className="space-y-5 text-xs">
+          <div className="space-y-4 text-xs">
             {modalLockedOwner && (
               <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-amber-900">
                 <Lock className="h-4 w-4 shrink-0 text-amber-700" />
                 <span>
-                  Keputusan baris ini sudah dibuat oleh <b>{modalLockedOwner}</b>. Anda hanya dapat melihat detail tanpa akses mengubah atau membatalkannya.
+                  Keputusan baris ini sudah dibuat oleh <b>{modalLockedOwner}</b>. Anda hanya dapat melihat detail tanpa mengubahnya.
                 </span>
               </div>
             )}
-            <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:grid-cols-2">
-              <div>
-                <div className="text-[11px] font-medium text-slate-400">Kegiatan Utama</div>
-                <div className="mt-0.5 font-medium text-slate-800">{activeRow.kegiatan || "-"}</div>
-              </div>
-              <div>
-                <div className="text-[11px] font-medium text-slate-400">Produk Utama</div>
-                <div className="mt-0.5 font-medium text-slate-800">{activeRow.produk || "-"}</div>
-              </div>
-              {activeRow.ket_error && (
-                <div className="text-amber-800 sm:col-span-2">
-                  <span className="font-semibold">Catatan: </span>
-                  {activeRow.ket_error}
-                </div>
-              )}
-              {activeRow.rec_kbli && (
-                <div className="rounded-lg border border-orange-200 bg-orange-50/70 p-2.5 sm:col-span-2">
-                  <div className="font-semibold text-orange-800">
-                    Saran Utama Aplikasi:{" "}
-                    <span className="font-mono">
-                      {activeRow.rec_kategori} {activeRow.rec_kbli}
-                    </span>{" "}
-                    — {activeRow.rec_judul}
+
+            {/* 1. Ringkasan Aktivitas & Hasil Analisis GenAI */}
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Kegiatan Utama</div>
+                  <div className="mt-1 text-[13px] font-semibold leading-snug text-slate-900">
+                    {activeRow.kegiatan || "-"}
                   </div>
-                  {activeRow.rec_reason && (
-                    <div className="mt-0.5 text-[11px] text-orange-700">{activeRow.rec_reason}</div>
-                  )}
-                  {activeRow.rec_deskripsi && (
-                    <div className="mt-1 line-clamp-3 text-[11px] text-slate-600">{activeRow.rec_deskripsi}</div>
-                  )}
                 </div>
-              )}
-                  {activeRow.alt_kbli && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/60 p-2.5 sm:col-span-2">
-                  <div>
-                    <div className="font-semibold text-blue-900">
-                      Alternatif Sistem Lokal:{" "}
-                      <span className="font-mono">
-                        {activeRow.alt_kategori} {activeRow.alt_kbli}
-                      </span>{" "}
-                      — {activeRow.alt_judul}
-                    </div>
-                    {activeRow.alt_reason && (
-                      <div className="mt-0.5 text-[11px] text-blue-700">{activeRow.alt_reason}</div>
+                <div>
+                  <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Produk / Jasa Utama</div>
+                  <div className="mt-1 text-[13px] font-semibold leading-snug text-slate-900">
+                    {activeRow.produk || "-"}
+                  </div>
+                </div>
+              </div>
+
+              {(genaiFlagBadge || activeRow.ket_error || activeRow.rec_reason) && (
+                <div className="flex flex-wrap items-start gap-2 border-t border-slate-200/80 pt-2.5 text-[11px]">
+                  {genaiFlagBadge && (
+                    <Badge color={genaiFlagBadge.color}>{genaiFlagBadge.label}</Badge>
+                  )}
+                  <div className="min-w-0 flex-1 space-y-0.5 text-slate-600">
+                    {activeRow.ket_error && (
+                      <div>
+                        <span className="font-semibold text-slate-800">Analisis GenAI: </span>
+                        {activeRow.ket_error}
+                      </div>
+                    )}
+                    {activeRow.rec_reason && activeRow.rec_reason !== activeRow.ket_error && (
+                      <div className="text-slate-500">
+                        <span className="font-semibold text-slate-700">Alasan Saran: </span>
+                        {activeRow.rec_reason}
+                      </div>
                     )}
                   </div>
-                  {!modalLockedOwner && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFinalKbli(activeRow.alt_kbli);
-                        if (activeRow.alt_kategori) setFinalKat(activeRow.alt_kategori);
-                        if (!alasan) setAlasan(activeRow.alt_judul || activeRow.alt_reason);
-                      }}
-                      className="shrink-0 rounded-lg bg-blue-600 px-2.5 py-1.5 font-semibold text-white hover:bg-blue-700"
-                    >
-                      Pakai Alternatif Ini
-                    </button>
-                  )}
                 </div>
               )}
             </div>
 
-            {activeRow.saran?.length > 0 && (
-              <div>
-                <div className="mb-2 font-semibold text-slate-700">Pilihan Saran dari Data</div>
-                <div className="flex flex-wrap gap-2">
-                  {activeRow.saran.map((s) => (
-                    <button
-                      key={s.rank}
-                      type="button"
-                      disabled={Boolean(modalLockedOwner)}
-                      onClick={() => {
-                        if (modalLockedOwner) return;
-                        setFinalKbli(s.kode);
-                        if (s.kategori) setFinalKat(s.kategori);
-                      }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-left transition disabled:opacity-75 ${
-                        finalKbli === s.kode
-                          ? "border-orange-600 bg-orange-600 text-white"
-                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            {/* 2. Perbandingan Sebelum -> Sesudah */}
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {/* Kode Awal */}
+              <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                      Kode Awal (Petugas)
+                    </span>
+                    {!modalLockedOwner && activeRow.kbli_asal && finalKbli !== activeRow.kbli_asal && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          selectCandidate(
+                            activeRow.kbli_asal,
+                            activeRow.kategori_asal || asalInfo?.kategori,
+                            asalInfo?.judul || activeRow.judul_asal || ""
+                          )
+                        }
+                        className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                      >
+                        Pertahankan Kode Awal
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-2">
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-sm font-bold text-slate-800">
+                      {activeRow.kategori_asal || asalInfo?.kategori || "?"} {activeRow.kbli_asal_raw || "-"}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 text-[13px] font-semibold text-slate-800">
+                    {asalInfo?.judul || activeRow.judul_asal || "Kode KBLI tidak valid / belum terdaftar di Master 2025"}
+                  </div>
+                  {asalInfo?.deskripsi && (
+                    <p className="mt-1 line-clamp-3 text-[11px] leading-relaxed text-slate-500">
+                      {asalInfo.deskripsi}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Pilihan KBLI Akhir */}
+              <div
+                className={`flex flex-col justify-between rounded-xl border p-3.5 ${
+                  isChanged
+                    ? "border-emerald-200 bg-emerald-50/40"
+                    : "border-slate-200 bg-slate-50/60"
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      <ArrowRight className="h-3 w-3 text-emerald-600" /> Pilihan KBLI Akhir
+                    </span>
+                    <Badge color={isChanged ? "emerald" : "slate"}>
+                      {isChanged ? "Diubah · Konfirmasi Data" : "Tetap Sama"}
+                    </Badge>
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-2">
+                    <span
+                      className={`rounded-md px-2 py-0.5 font-mono text-sm font-bold ${
+                        isChanged ? "bg-emerald-600 text-white" : "bg-slate-200 text-slate-800"
                       }`}
                     >
-                      <span className="font-mono font-semibold">
-                        {s.kategori} {s.kode}
-                      </span>{" "}
-                      — {s.judul}
-                    </button>
-                  ))}
+                      {(finalKat || finalInfo?.kategori || "?")} {finalKbli || "-"}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 text-[13px] font-semibold text-slate-900">
+                    {finalInfo?.judul || "Pilih dari saran atau cari kode KBLI di bawah"}
+                  </div>
+                  {finalInfo?.deskripsi && (
+                    <div className="mt-1">
+                      <p
+                        className={`text-[11px] leading-relaxed text-slate-600 ${
+                          showFullScope ? "" : "line-clamp-3"
+                        }`}
+                      >
+                        {finalInfo.deskripsi}
+                      </p>
+                      {finalInfo.deskripsi.length > 160 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowFullScope((v) => !v)}
+                          className="mt-1 text-[11px] font-medium text-emerald-700 hover:underline"
+                        >
+                          {showFullScope ? "Tutup rincian cakupan" : "Baca cakupan lengkap"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Pilihan Cepat dari Rekomendasi (tanpa duplikasi) */}
+            {quickOptions.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">Pilih Cepat dari Rekomendasi</span>
+                  <span className="text-[11px] text-slate-400">
+                    Klik salah satu untuk memilih kode KBLI akhir
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {quickOptions.map((opt) => {
+                    const active = finalKbli === opt.kode;
+                    return (
+                      <button
+                        key={opt.kode}
+                        type="button"
+                        disabled={Boolean(modalLockedOwner)}
+                        onClick={() => selectCandidate(opt.kode, opt.kategori, opt.judul)}
+                        className={`flex items-start justify-between gap-2 rounded-xl border px-3 py-2 text-left transition disabled:opacity-75 ${
+                          active
+                            ? "border-orange-600 bg-orange-50/90 ring-1 ring-orange-600"
+                            : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`font-mono font-bold ${
+                                active ? "text-orange-700" : "text-slate-900"
+                              }`}
+                            >
+                              {opt.kategori} {opt.kode}
+                            </span>
+                            {opt.tag && (
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  opt.tag?.startsWith("Rekomendasi Utama")
+                                    ? "bg-orange-100 text-orange-700"
+                                    : "bg-slate-100 text-slate-600"
+                                }`}
+                              >
+                                {opt.tag}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 line-clamp-2 text-[11px] font-medium text-slate-700">
+                            {opt.judul || "-"}
+                          </div>
+                        </div>
+                        {active && <Check className="mt-0.5 h-4 w-4 shrink-0 text-orange-600" />}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
 
+            {/* 4. Cari Kode Lain (Bisa Dilipat agar Ringkas) */}
             {!modalLockedOwner && (
-            <div className="space-y-2.5 rounded-xl border border-slate-200 p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-semibold text-slate-700">Cari Kode di Master KBLI 2025</div>
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setMasterKat("")}
-                    className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
-                      masterKat === ""
-                        ? "border-orange-600 bg-orange-600 text-white"
-                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    Semua Kategori
-                  </button>
-                  {suggestedKat && NTB_RATIO_RANGES[suggestedKat] && (
-                    <button
-                      type="button"
-                      onClick={() => setMasterKat(suggestedKat)}
-                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
-                        masterKat === suggestedKat
-                          ? "border-orange-600 bg-orange-600 text-white"
-                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                      }`}
-                    >
-                      {suggestedKat} · {NTB_RATIO_RANGES[suggestedKat].label.split(";")[0]}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
-                <select
-                  value={masterKat}
-                  onChange={(e) => setMasterKat(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700 outline-none focus:border-orange-500 sm:col-span-2"
+              <div className="rounded-xl border border-slate-200 bg-white">
+                <button
+                  type="button"
+                  onClick={() => setShowMasterSearch((v) => !v)}
+                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-left font-semibold text-slate-700 hover:bg-slate-50"
                 >
-                  <option value="">Semua Kategori (A–V)</option>
-                  {CATEGORY_LIST.map((c) => (
-                    <option key={c} value={c}>
-                      {c} — {NTB_RATIO_RANGES[c]?.label || c}
-                    </option>
-                  ))}
-                </select>
-                <div className="flex gap-1.5 sm:col-span-3">
-                  <input
-                    type="text"
-                    value={masterQuery}
-                    onChange={(e) => setMasterQuery(e.target.value)}
-                    placeholder="Ketik kode (mis. 4777) atau kata (mis. oksigen, perdagangan)..."
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 outline-none focus:border-orange-500"
-                  />
-                  {masterQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setMasterQuery("")}
-                      className="shrink-0 rounded-lg border border-slate-200 px-2.5 py-2 text-[11px] text-slate-500 hover:bg-slate-50"
-                    >
-                      Bersihkan
-                    </button>
+                  <span className="inline-flex items-center gap-2">
+                    <Search className="h-3.5 w-3.5 text-slate-400" />
+                    Cari Kode Lain di Master KBLI 2025
+                  </span>
+                  {showMasterSearch ? (
+                    <ChevronUp className="h-4 w-4 text-slate-400" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-slate-400" />
                   )}
-                </div>
-              </div>
+                </button>
 
-              <div className="mt-2 max-h-48 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-100">
-                {masterResults.length === 0 ? (
-                  <div className="px-3 py-4 text-center text-slate-400">
-                    Tidak ada hasil untuk kata ini. Coba ubah kategori ke Semua atau ketik kode KBLI (mis. 4777).
-                  </div>
-                ) : (
-                  masterResults.map((m) => (
-                    <button
-                      key={m.kode}
-                      type="button"
-                      onClick={() => {
-                        setFinalKbli(m.kode);
-                        setFinalKat(m.kategori);
-                      }}
-                      className="flex w-full items-start justify-between gap-2 px-3 py-2 text-left hover:bg-orange-50/50"
-                    >
-                      <div className="min-w-0">
-                        <div>
-                          <span className="font-mono font-semibold text-slate-900">
-                            {m.kategori} {m.kode}
-                          </span>{" "}
-                          <span className="text-slate-700">— {m.judul}</span>
-                        </div>
-                        {m.deskripsi && (
-                          <div className="mt-0.5 line-clamp-2 text-[11px] text-slate-400">
-                            {m.deskripsi}
-                          </div>
+                {showMasterSearch && (
+                  <div className="space-y-2.5 border-t border-slate-100 p-3.5">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
+                      <select
+                        value={masterKat}
+                        onChange={(e) => setMasterKat(e.target.value)}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700 outline-none focus:border-orange-500 sm:col-span-2"
+                      >
+                        <option value="">Semua Kategori (A–V)</option>
+                        {CATEGORY_LIST.map((c) => (
+                          <option key={c} value={c}>
+                            {c} — {NTB_RATIO_RANGES[c]?.label || c}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="relative flex items-center sm:col-span-3">
+                        <input
+                          type="text"
+                          value={masterQuery}
+                          onChange={(e) => setMasterQuery(e.target.value)}
+                          placeholder="Ketik kode (mis. 49231) atau kata usaha..."
+                          className="w-full rounded-lg border border-slate-200 py-2 pl-3 pr-8 outline-none focus:border-orange-500"
+                        />
+                        {masterQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setMasterQuery("")}
+                            title="Bersihkan pencarian"
+                            className="absolute right-2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
                         )}
                       </div>
-                      <span className="shrink-0 text-[11px] font-semibold text-orange-600">Pilih</span>
-                    </button>
-                  ))
+                    </div>
+
+                    <div className="max-h-44 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-100">
+                      {masterResults.length === 0 ? (
+                        <div className="px-3 py-4 text-center text-slate-400">
+                          Tidak ditemukan. Coba ubah kategori ke Semua atau ketik kata kunci lebih singkat.
+                        </div>
+                      ) : (
+                        masterResults.map((m) => (
+                          <button
+                            key={m.kode}
+                            type="button"
+                            onClick={() => selectCandidate(m.kode, m.kategori, m.judul)}
+                            className={`flex w-full items-start justify-between gap-2 px-3 py-2 text-left hover:bg-orange-50/50 ${
+                              finalKbli === m.kode ? "bg-orange-50/70" : ""
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div>
+                                <span className="font-mono font-semibold text-slate-900">
+                                  {m.kategori} {m.kode}
+                                </span>{" "}
+                                <span className="text-slate-700">— {m.judul}</span>
+                              </div>
+                              {m.deskripsi && (
+                                <div className="mt-0.5 line-clamp-2 text-[11px] text-slate-400">
+                                  {m.deskripsi}
+                                </div>
+                              )}
+                            </div>
+                            <span className="shrink-0 text-[11px] font-semibold text-orange-600">
+                              {finalKbli === m.kode ? "Terpilih" : "Pilih"}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
-            </div>
             )}
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <label className="mb-1 block font-medium text-slate-700">Kategori Final</label>
-                <input
-                  type="text"
-                  maxLength={1}
-                  disabled={Boolean(modalLockedOwner)}
-                  value={finalKat}
-                  onChange={(e) => setFinalKat(e.target.value.toUpperCase())}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono uppercase outline-none focus:border-slate-400 disabled:bg-slate-50 disabled:text-slate-500"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-slate-700">KBLI Final (5 digit)</label>
-                <input
-                  type="text"
-                  maxLength={5}
-                  disabled={Boolean(modalLockedOwner)}
-                  value={finalKbli}
-                  onChange={(e) => setFinalKbli(e.target.value.trim())}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono outline-none focus:border-slate-400 disabled:bg-slate-50 disabled:text-slate-500"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-slate-700">Kode Remark</label>
-                <select
-                  disabled={Boolean(modalLockedOwner)}
-                  value={remarkCode}
-                  onChange={(e) => setRemarkCode(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 px-2.5 py-2 outline-none disabled:bg-slate-50 disabled:text-slate-500"
-                >
-                  {Object.entries(remarkMap).map(([code, desc]) => (
-                    <option key={code} value={code}>
-                      {code} — {desc}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+            {/* 5. Ringkasan Keputusan & Konfirmasi Data */}
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+              <div className="font-semibold text-slate-700">Ringkasan Pilihan Akhir</div>
 
-            <div>
-              <label className="mb-1 block font-medium text-slate-700">Keterangan Singkat</label>
-              <input
-                type="text"
-                disabled={Boolean(modalLockedOwner)}
-                value={alasan}
-                onChange={(e) => setAlasan(e.target.value)}
-                placeholder="Alasan perubahan KBLI..."
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 outline-none focus:border-slate-400 disabled:bg-slate-50 disabled:text-slate-500"
-              />
-            </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-[11px] font-medium text-slate-500">Kategori</label>
+                  <div className="flex h-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 px-3 font-mono font-bold uppercase text-slate-700 select-none">
+                    {finalKat || finalInfo?.kategori || "-"}
+                  </div>
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="mb-1 block text-[11px] font-medium text-slate-500">KBLI Final</label>
+                  <div className="flex h-9 items-center rounded-lg border border-slate-200 bg-slate-100 px-3 font-mono font-bold text-slate-800 select-none">
+                    {finalKbli || "-"}
+                  </div>
+                </div>
+                <div className="sm:col-span-7">
+                  <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                    Deskripsi Usulan (Kolom M Konfirmasi Data)
+                  </label>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-              <div className="flex items-center gap-4">
+                  {!isChanged ? (
+                    <div className="flex min-h-9 items-center rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-[11px] text-slate-500">
+                      Kode tetap sama — tidak masuk Draft Konfirmasi Data.
+                    </div>
+                  ) : (
+                    <div className="flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-slate-700">
+                      <span className="truncate font-medium">{alasan || autoTemplateCurrent}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {isChanged && (
                 <label className="flex cursor-pointer items-center gap-2 text-slate-700">
                   <input
                     type="checkbox"
@@ -1055,59 +1265,9 @@ export default function KbliPage() {
                     checked={syncKonf}
                     onChange={(e) => setSyncKonf(e.target.checked)}
                   />
-                  <span>Otomatis masukkan ke Konfirmasi Data</span>
+                  <span>Otomatis masukkan ke Draft Konfirmasi Data</span>
                 </label>
-                {activeRow.link_fasih && (
-                  <a
-                    href={activeRow.link_fasih}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-blue-600 hover:underline"
-                  >
-                    Buka FASIH <ExternalLink className="h-3 w-3" />
-                  </a>
-                )}
-              </div>
-
-              <div className="flex gap-2">
-                {activeRow.decision && !modalLockedOwner && (
-                  <button
-                    type="button"
-                    onClick={() => handleUndoDecision(activeRow)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 font-medium text-rose-700 hover:bg-rose-100"
-                  >
-                    <Undo2 className="h-3.5 w-3.5" /> Batalkan Cek Ini
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setActiveRow(null)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  {modalLockedOwner ? "Tutup" : "Batal"}
-                </button>
-                {!modalLockedOwner && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleSaveDecision(
-                        activeRow,
-                        finalKbli,
-                        finalKat,
-                        finalKbli === activeRow.kbli_asal
-                          ? "Sudah Verifikasi (Tetap)"
-                          : "Sudah Verifikasi (Usulan)",
-                        remarkCode,
-                        alasan,
-                        syncKonf
-                      )
-                    }
-                    className="rounded-xl bg-orange-600 px-4 py-2 font-semibold text-white hover:bg-orange-700"
-                  >
-                    Simpan Keputusan
-                  </button>
-                )}
-              </div>
+              )}
             </div>
           </div>
           );

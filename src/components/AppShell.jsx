@@ -100,16 +100,11 @@ export default function AppShell({ children }) {
         } ${desktopSidebarOpen ? "lg:translate-x-0" : "lg:-translate-x-full"}`}
       >
         <div className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-orange-600 text-xs font-bold text-white shadow-sm">
-              SE26
+          <div className="min-w-0">
+            <div className="truncate text-sm font-semibold leading-tight text-slate-900">
+              Kualitas Data SE2026
             </div>
-            <div className="min-w-0">
-              <div className="truncate text-sm font-semibold leading-tight text-slate-900">
-                Kualitas Data SE2026
-              </div>
-              <div className="truncate text-xs text-slate-500">Sensus Ekonomi 2026</div>
-            </div>
+            <div className="truncate text-xs text-slate-500">Sensus Ekonomi 2026</div>
           </div>
           <button
             type="button"

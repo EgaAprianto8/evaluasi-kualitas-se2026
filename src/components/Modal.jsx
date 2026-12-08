@@ -10,6 +10,7 @@ export default function Modal({
   subtitle,
   maxWidth = "max-w-2xl",
   dismissible = true,
+  footer = null,
   children,
 }) {
   useEffect(() => {
@@ -51,7 +52,12 @@ export default function Modal({
             </button>
           )}
         </div>
-        <div className="overflow-y-auto px-6 py-5">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">{children}</div>
+        {footer && (
+          <div className="shrink-0 border-t border-slate-100 bg-slate-50/80 px-6 py-3.5">
+            {footer}
+          </div>
+        )}
       </div>
     </div>
   );

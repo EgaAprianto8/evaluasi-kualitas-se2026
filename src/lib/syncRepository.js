@@ -884,6 +884,64 @@ export async function addIpasDraftDb({ draft, actorName }) {
   });
 }
 
+export async function addIpasDraftsBatchDb({ drafts = [], actorName }) {
+  await ensureDbSchema();
+  const actor = normalizeActorName(actorName);
+  const inputList = Array.isArray(drafts) ? drafts : [];
+  if (inputList.length === 0) return { added: [], skipped: 0 };
+
+  return withTransaction(async (client) => {
+    const existingRes = await client.query(
+      `SELECT satker, rule FROM ipas_drafts WHERE satker = $1`,
+      [SATKER_CODE]
+    );
+    const seen = new Set(existingRes.rows.map((r) => `${r.satker}|${String(r.rule || "").trim()}`));
+    const added = [];
+    let skipped = 0;
+    const nowIso = new Date().toISOString();
+
+    for (const item of inputList) {
+      const satker = String(item?.satker || SATKER_CODE).trim();
+      const rule = String(item?.rule || "").trim();
+      const key = `${satker}|${rule}`;
+      if (!rule || seen.has(key)) {
+        skipped += 1;
+        continue;
+      }
+      seen.add(key);
+      const id = String(item?.id || makeSyncId("ipas"));
+      const deskripsi = String(item?.deskripsi || "").trim();
+      const variabel = String(item?.variabel || "semua variabel").trim();
+      await client.query(
+        `INSERT INTO ipas_drafts (id, satker, nama, deskripsi, variabel, rule, created_by_name, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
+        [id, satker, actor, deskripsi, variabel, rule, actor]
+      );
+      added.push({
+        id,
+        satker,
+        nama: actor,
+        deskripsi,
+        variabel,
+        rule,
+        created_by_name: actor,
+        created_at: nowIso,
+      });
+    }
+
+    if (added.length > 0) {
+      await appendSyncLog(client, {
+        actionType: "ipas",
+        summary: `Tambah ${added.length} permintaan IPAS sekaligus`,
+        actorName: actor,
+      });
+      await touchActorLastActive(client, actor);
+    }
+
+    return { added, skipped, updated_at: nowIso };
+  });
+}
+
 export async function deleteIpasDraftDb({ id, actorName }) {
   await ensureDbSchema();
   const actor = normalizeActorName(actorName);

@@ -7,7 +7,6 @@ import {
   FileCheck2,
   FolderKanban,
   Layers,
-  Lock,
   RefreshCw,
   Search,
   Tags,
@@ -19,6 +18,7 @@ import { buildProgressMonitor } from "@/lib/monitorStats";
 import { isSameActor } from "@/lib/syncState";
 import { fmtPct, fmtRelativeAge, fmtRp, fmtWib } from "@/lib/formatters";
 import Badge from "@/components/Badge";
+import Modal from "@/components/Modal";
 import TablePagination from "@/components/TablePagination";
 
 const ACTION_TYPE_META = {
@@ -38,9 +38,9 @@ export default function MonitorProgressPage() {
   const [actionFilter, setActionFilter] = useState("");
   const [logSearch, setLogSearch] = useState("");
   const [onlyActiveCats, setOnlyActiveCats] = useState(true);
-  const [autoRefresh, setAutoRefresh] = useState(true);
   const [logPage, setLogPage] = useState(1);
   const [logPageSize, setLogPageSize] = useState(25);
+  const [categoryActorsModal, setCategoryActorsModal] = useState(null);
 
   const db = summary?.db_status || {};
   const kbliRecords = summary?.datasets?.kbliRecords || [];
@@ -53,14 +53,6 @@ export default function MonitorProgressPage() {
   useEffect(() => {
     refreshFromNeon({ silent: true });
   }, [refreshFromNeon]);
-
-  useEffect(() => {
-    if (!autoRefresh) return undefined;
-    const timer = setInterval(() => {
-      refreshFromNeon({ silent: true });
-    }, 30000);
-    return () => clearInterval(timer);
-  }, [autoRefresh, refreshFromNeon]);
 
   const monitor = useMemo(
     () =>
@@ -121,15 +113,6 @@ export default function MonitorProgressPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600">
-            <input
-              type="checkbox"
-              checked={autoRefresh}
-              onChange={(e) => setAutoRefresh(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-slate-300 accent-orange-600"
-            />
-            <span>Pantau otomatis (30 dtk)</span>
-          </label>
           <button
             type="button"
             onClick={() => refreshFromNeon()}
@@ -220,8 +203,7 @@ export default function MonitorProgressPage() {
             <option value="">Semua Pemegang Akun ({monitor.actors.length})</option>
             {monitor.actors.map((a) => (
               <option key={a.name} value={a.name}>
-                {a.name}
-                {a.is_me ? " (Akun Anda)" : ""} — {fmtRp(a.kbli_total)} KBLI
+                {a.name} — {fmtRp(a.kbli_total)} KBLI
               </option>
             ))}
           </select>
@@ -257,13 +239,6 @@ export default function MonitorProgressPage() {
                       <div>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-sm font-bold text-slate-900">{a.name}</span>
-                          {a.is_me ? (
-                            <Badge tone="emerald">Akun Anda</Badge>
-                          ) : (
-                            <Badge tone="slate">
-                              <Lock className="h-3 w-3" /> Pantau
-                            </Badge>
-                          )}
                         </div>
                         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500">
                           <Clock className="h-3 w-3" />
@@ -477,8 +452,8 @@ export default function MonitorProgressPage() {
                       {cat.actors.length === 0 ? (
                         <span className="text-slate-400">Belum ada yang mengerjakan</span>
                       ) : (
-                        <div className="flex flex-wrap gap-1.5">
-                          {cat.actors.map((act) => (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {cat.actors.slice(0, 2).map((act) => (
                             <button
                               key={act.name}
                               type="button"
@@ -496,6 +471,16 @@ export default function MonitorProgressPage() {
                               <span className="font-mono font-bold">({fmtRp(act.count)})</span>
                             </button>
                           ))}
+                          {cat.actors.length > 2 && (
+                            <button
+                              type="button"
+                              onClick={() => setCategoryActorsModal(cat)}
+                              title={`Lihat semua ${cat.actors.length} akun di Kategori ${cat.kategori}`}
+                              className="inline-flex items-center rounded-full border border-orange-200 bg-orange-50 px-2.5 py-0.5 text-[11px] font-semibold text-orange-700 transition hover:bg-orange-100"
+                            >
+                              (+{cat.actors.length - 2})
+                            </button>
+                          )}
                         </div>
                       )}
                     </td>
@@ -557,7 +542,6 @@ export default function MonitorProgressPage() {
             {monitor.actors.map((a) => (
               <option key={a.name} value={a.name}>
                 {a.name}
-                {a.is_me ? " (Akun Anda)" : ""}
               </option>
             ))}
           </select>
@@ -637,6 +621,64 @@ export default function MonitorProgressPage() {
           />
         </div>
       </section>
+
+      <Modal
+        open={Boolean(categoryActorsModal)}
+        onClose={() => setCategoryActorsModal(null)}
+        title={`Pemegang Akun — Kategori ${categoryActorsModal?.kategori || ""}`}
+        subtitle={categoryActorsModal?.label || ""}
+        maxWidth="max-w-md"
+      >
+        {categoryActorsModal && (
+          <div className="space-y-3 text-xs">
+            <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-slate-600">
+              <span>Total dikerjakan di kategori ini</span>
+              <span className="font-mono font-bold text-slate-900">
+                {fmtRp(categoryActorsModal.reviewed)} / {fmtRp(categoryActorsModal.total)} usaha
+              </span>
+            </div>
+
+            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+              {categoryActorsModal.actors.map((act) => (
+                <div key={act.name} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900">{act.name}</div>
+                    <div className="text-[11px] text-slate-400">
+                      {act.last_at ? `${fmtRelativeAge(act.last_at)} · ${fmtWib(act.last_at)}` : "-"}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-mono font-bold text-slate-800">
+                      {fmtRp(act.count)} usaha
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActorFilter(act.name);
+                        setLogPage(1);
+                        setCategoryActorsModal(null);
+                      }}
+                      className="rounded-lg border border-orange-200 bg-orange-50 px-2.5 py-1 font-semibold text-orange-700 hover:bg-orange-100"
+                    >
+                      Filter
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setCategoryActorsModal(null)}
+                className="rounded-xl bg-slate-900 px-4 py-2 font-semibold text-white hover:bg-slate-800"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

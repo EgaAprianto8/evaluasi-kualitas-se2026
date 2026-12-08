@@ -15,6 +15,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
@@ -252,6 +253,7 @@ export default function NtbEkstrimPage() {
   const {
     summary,
     addIpasDraft,
+    addIpasDraftsBatch,
     runEkstrimSimulation,
     auditEkstrimMetrics,
     upsertKonfirmasiDraftsBatch,
@@ -270,6 +272,8 @@ export default function NtbEkstrimPage() {
   const [ntbPage, setNtbPage] = useState(1);
   const [ntbPageSize, setNtbPageSize] = useState(50);
   const [rekapDetail, setRekapDetail] = useState(null);
+  const [selectedNtbKeys, setSelectedNtbKeys] = useState(() => new Set());
+  const [ntbBatchBusy, setNtbBatchBusy] = useState(false);
 
   // Filter & pagination Tab 2: Per Usaha (Ekstrim & Balasan IPAS)
   const [eksQ, setEksQ] = useState("");
@@ -350,6 +354,37 @@ export default function NtbEkstrimPage() {
   const safeNtbPage = Math.min(ntbPage, ntbTotalPages);
   const pagedNtbItems = ntbItems.slice((safeNtbPage - 1) * ntbPageSize, safeNtbPage * ntbPageSize);
 
+  const ntbPageSelectableKeys = useMemo(
+    () =>
+      pagedNtbItems
+        .filter((it) => !queuedIpasRules.has(String(it.ipas_rule || "").trim()))
+        .map((it) => it.row_key || it.kbli),
+    [pagedNtbItems, queuedIpasRules]
+  );
+  const allNtbOnPageSelected =
+    ntbPageSelectableKeys.length > 0 && ntbPageSelectableKeys.every((k) => selectedNtbKeys.has(k));
+
+  const toggleNtbSelection = (key) => {
+    setSelectedNtbKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleSelectNtbPage = () => {
+    setSelectedNtbKeys((prev) => {
+      const next = new Set(prev);
+      if (allNtbOnPageSelected) {
+        for (const k of ntbPageSelectableKeys) next.delete(k);
+      } else {
+        for (const k of ntbPageSelectableKeys) next.add(k);
+      }
+      return next;
+    });
+  };
+
   const eksKbliOptions = useMemo(() => {
     const counts = new Map();
     for (const r of allEksItems) {
@@ -409,20 +444,49 @@ export default function NtbEkstrimPage() {
 
   const autoSendVars = useMemo(() => autoModifiedRows.map((r) => r.stdKey), [autoModifiedRows]);
 
+  const buildIpasPayloadFromNtb = (it) => {
+    const kbliLabel = it.kbli || "Kosong";
+    return {
+      nama: summary?.actor_name || "Tim 3206",
+      satker: "3206",
+      deskripsi: `Mencari daftar usaha KBLI ${kbliLabel} (${it.judul || "-"}) — ${it.n_usaha} usaha, Total NTB Rp ${fmtRp(it.ntb)}`,
+      variabel: "semua variabel",
+      rule:
+        it.ipas_rule ||
+        `Kab. Tasikmalaya (3206), KBLI ${kbliLabel} — usaha yang perlu dicek rincian NTB-nya`,
+    };
+  };
+
   const handleRequestIpas = async (it) => {
     try {
-      await addIpasDraft({
-        nama: summary?.actor_name || "Tim 3206",
-        satker: "3206",
-        deskripsi: `Mencari daftar usaha KBLI ${it.kbli} (${it.judul || "-"}) — ${it.n_usaha} usaha, Total NTB Rp ${fmtRp(it.ntb)}`,
-        variabel: "semua variabel",
-        rule:
-          it.ipas_rule ||
-          `Kab. Tasikmalaya (3206), KBLI ${it.kbli} — usaha yang perlu dicek rincian NTB-nya`,
+      await addIpasDraft(buildIpasPayloadFromNtb(it));
+      const key = it.row_key || it.kbli;
+      setSelectedNtbKeys((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
       });
-      toast.success(`Permintaan daftar ${it.n_usaha} usaha KBLI ${it.kbli} masuk ke menu Permintaan Data (IPAS).`);
+      toast.success(`Permintaan daftar ${it.n_usaha} usaha KBLI ${it.kbli || "Kosong"} masuk ke menu Permintaan Data (IPAS).`);
     } catch (err) {
       toast.error(err.message);
+    }
+  };
+
+  const handleRequestSelectedIpas = async () => {
+    const targets = allNtbItems.filter(
+      (it) => selectedNtbKeys.has(it.row_key || it.kbli) && !queuedIpasRules.has(String(it.ipas_rule || "").trim())
+    );
+    if (targets.length === 0) return;
+    setNtbBatchBusy(true);
+    try {
+      const res = await addIpasDraftsBatch(targets.map(buildIpasPayloadFromNtb));
+      setSelectedNtbKeys(new Set());
+      toast.success(`${res.added || 0} KBLI masuk ke antrean Permintaan Data (IPAS).`);
+    } catch (err) {
+      toast.error(err.message || "Gagal menambahkan antrean IPAS.");
+    } finally {
+      setNtbBatchBusy(false);
     }
   };
 
@@ -511,7 +575,7 @@ export default function NtbEkstrimPage() {
           nama_usaha: targetRec.nama_usaha,
           ub_umkm: ubUmkm,
           variabel: stdName,
-          deskripsi: `${remark}: ${reasonText}`.trim(),
+          deskripsi: String(reasonText || "").replace(/^#DC_\d{2}:\s*/i, "").trim() || "Penyesuaian kewajaran data usaha",
           nilai_asal: origValueLookup[vk] ?? null,
           nilai_usulan: valueLookup[vk] ?? 0,
           tindak_lanjut: "Belum",
@@ -658,13 +722,19 @@ export default function NtbEkstrimPage() {
                 setNtbFlagFilter(e.target.value);
                 setNtbPage(1);
               }}
+              aria-label="Filter Penyebab Anomali NTB"
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-2"
             >
               <option value="">Semua Penyebab</option>
+              <option value="NTB_MINUS">NTB Minus</option>
+              <option value="BIAYA_ANTARA_GT_TOTAL_PENG">Rincian &gt; Total Biaya</option>
               <option value="KEMBAR_PROD_BELI">Biaya Produksi &amp; Beli Kembar</option>
               <option value="NON_G_ADA_PEMBELIAN">Non-G Ada Biaya Beli</option>
+              <option value="ASET_NOL">Aset 0 (Ada Pendapatan)</option>
               <option value="RASIO_NTB_LUAR_RENTANG">Margin Tidak Biasa</option>
               <option value="TK_NOL">Pekerja 0</option>
+              <option value="MBG_RASIO_LUAR_1.15_1.20">Perlu Cek Margin (MBG 56290)</option>
+              <option value="KBLI_KOSONG">KBLI Kosong</option>
               <option value="IPAS_NOT_QUEUED">Belum Diminta IPAS</option>
               <option value="IPAS_QUEUED">Sudah Diminta IPAS</option>
             </select>
@@ -685,14 +755,53 @@ export default function NtbEkstrimPage() {
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
             <span>
               Total: <b>{ntbItems.length}</b> kode KBLI ({fmtRp(ntbItems.reduce((acc, x) => acc + (x.n_usaha || 0), 0))} usaha).
+              {onlyMinus ? " Hapus centang \"NTB Minus saja\" untuk melihat semua anomali KBLI lainnya." : ""}
             </span>
           </div>
+
+          {selectedNtbKeys.size > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-orange-200 bg-orange-50/80 px-4 py-3 text-xs">
+              <div className="flex items-center gap-2 font-semibold text-orange-900">
+                <span className="rounded-full bg-orange-600 px-2.5 py-0.5 text-white">
+                  {selectedNtbKeys.size} KBLI terpilih
+                </span>
+                <span>Masukkan semua yang dipilih ke antrean Permintaan Data (IPAS):</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={ntbBatchBusy}
+                  onClick={handleRequestSelectedIpas}
+                  className="inline-flex items-center gap-1 rounded-xl bg-orange-600 px-3 py-1.5 font-semibold text-white hover:bg-orange-700 disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Minta Daftar IPAS ({selectedNtbKeys.size})
+                </button>
+                <button
+                  type="button"
+                  disabled={ntbBatchBusy}
+                  onClick={() => setSelectedNtbKeys(new Set())}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  <X className="h-3.5 w-3.5" /> Batal Pilih
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
                   <tr>
+                    <th className="w-10 px-3 py-3 text-center">
+                      <input
+                        type="checkbox"
+                        checked={allNtbOnPageSelected}
+                        onChange={toggleSelectNtbPage}
+                        aria-label="Pilih semua KBLI di halaman ini"
+                        className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-orange-600"
+                      />
+                    </th>
                     <th className="px-4 py-3 font-semibold">Kategori, KBLI &amp; Kegiatan</th>
                     <th className="px-4 py-3 font-semibold">Banyaknya Usaha</th>
                     <th className="px-4 py-3 font-semibold">Total Gabungan</th>
@@ -703,7 +812,7 @@ export default function NtbEkstrimPage() {
                 <tbody className="divide-y divide-slate-100">
                   {allNtbItems.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                      <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
                         <div>Belum ada file Tabulasi NTB per KBLI yang dimuat.</div>
                         <label className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700">
                           <Upload className="h-3.5 w-3.5" /> Upload Tabulasi NTB (.xlsx)
@@ -722,21 +831,47 @@ export default function NtbEkstrimPage() {
                     </tr>
                   ) : ntbItems.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
-                        Tidak ada KBLI yang cocok dengan filter tersebut.
+                      <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                        <div>Tidak ada KBLI yang cocok dengan filter tersebut.</div>
+                        {onlyMinus && (
+                          <div className="mt-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOnlyMinus(false);
+                                setNtbPage(1);
+                              }}
+                              className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                            >
+                              Tampilkan Semua KBLI (termasuk Non-Minus)
+                            </button>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   ) : (
                     pagedNtbItems.map((it) => {
                       const alreadyIpas = queuedIpasRules.has(String(it.ipas_rule || "").trim());
+                      const rowKey = it.row_key || it.kbli || it.judul;
+                      const checked = !alreadyIpas && selectedNtbKeys.has(rowKey);
                       const { origNtbRatio, refRange, ratioInRef, hasSqlAggregateGap } =
                         computeNtbDisplayMetrics(it);
                       return (
-                        <tr key={it.kbli} className="hover:bg-slate-50/70">
+                        <tr key={rowKey} className={`transition ${checked ? "bg-orange-50/50" : "hover:bg-slate-50/70"}`}>
+                          <td className="px-3 py-3 text-center align-top">
+                            <input
+                              type="checkbox"
+                              disabled={alreadyIpas}
+                              checked={checked}
+                              onChange={() => !alreadyIpas && toggleNtbSelection(rowKey)}
+                              aria-label={`Pilih KBLI ${it.kbli || "Kosong"}`}
+                              className="mt-0.5 h-4 w-4 cursor-pointer rounded border-slate-300 accent-orange-600 disabled:cursor-not-allowed disabled:opacity-40"
+                            />
+                          </td>
                           <td className="max-w-xs px-4 py-3 align-top">
                             <div className="flex items-center gap-1.5">
                               <Badge tone="slate">Kat. {it.kategori || "-"}</Badge>
-                              <span className="font-mono font-bold text-slate-900">{it.kbli}</span>
+                              <span className="font-mono font-bold text-slate-900">{it.kbli || "Kosong"}</span>
                             </div>
                             <div className="mt-1 line-clamp-2 text-slate-600">{it.judul || "-"}</div>
                           </td>
@@ -1022,7 +1157,7 @@ export default function NtbEkstrimPage() {
                               onClick={() => handleDirectAccept(rec)}
                               className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700"
                             >
-                              <Check className="h-3.5 w-3.5" /> Terima Saran (#DC_04)
+                              <Check className="h-3.5 w-3.5" /> Terima Saran
                             </button>
                           ) : sugStatuses?.allStrictOk ? (
                             <Badge tone="emerald">
@@ -1181,7 +1316,7 @@ export default function NtbEkstrimPage() {
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-bold text-emerald-800">
                               {sugChangedVars.length > 0
-                                ? "Perbandingan Rincian: Data Awal → Saran Perbaikan (#DC_04)"
+                                ? "Perbandingan Rincian: Data Awal → Saran Perbaikan"
                                 : "Ringkasan Evaluasi Rincian (Data Dipertahankan)"}
                             </span>
                             {sugStatuses && (
@@ -1371,8 +1506,16 @@ export default function NtbEkstrimPage() {
                 })()}
               </div>
               <div>
-                <div className="text-slate-400">Pendapatan Utama + Lain</div>
+                <div className="text-slate-400">Total Pendapatan</div>
                 <div className="mt-0.5 font-mono font-semibold text-slate-800">Rp {fmtRp(rekapDetail.total_pendapatan)}</div>
+                <div className="mt-0.5 text-[10px] text-slate-500">
+                  Utama: {fmtCompactRp(rekapDetail.pendapatan_utama)} · Lainnya: {fmtCompactRp(rekapDetail.pendapatan_lain)}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-400">Total Pengeluaran</div>
+                <div className="mt-0.5 font-mono font-semibold text-slate-800">Rp {fmtRp(rekapDetail.total_pengeluaran)}</div>
+                <div className="mt-0.5 text-[10px] text-slate-500">Pembanding flag Rincian &gt; Total</div>
               </div>
               <div>
                 <div className="text-slate-400">Biaya Produksi (Total)</div>
@@ -1383,9 +1526,12 @@ export default function NtbEkstrimPage() {
                 <div className="mt-0.5 font-mono font-semibold text-slate-800">Rp {fmtRp(rekapDetail.biaya_pembelian)}</div>
               </div>
               <div>
-                <div className="text-slate-400">Operasional + Non-Ops</div>
+                <div className="text-slate-400">Operasional &amp; Non-Ops</div>
                 <div className="mt-0.5 font-mono font-semibold text-slate-800">
                   Rp {fmtRp((rekapDetail.operasional || 0) + (rekapDetail.non_operasional || 0))}
+                </div>
+                <div className="mt-0.5 text-[10px] text-slate-500">
+                  Ops: {fmtCompactRp(rekapDetail.operasional)} · Non: {fmtCompactRp(rekapDetail.non_operasional)}
                 </div>
               </div>
               <div>
@@ -1395,6 +1541,9 @@ export default function NtbEkstrimPage() {
               <div>
                 <div className="text-slate-400">Total Aset Gabungan</div>
                 <div className="mt-0.5 font-mono font-semibold text-slate-800">Rp {fmtRp(rekapDetail.total_aset)}</div>
+                <div className="mt-0.5 text-[10px] text-slate-500">
+                  Tanah: {fmtCompactRp(rekapDetail.aset_tanah)} · Lainnya: {fmtCompactRp(rekapDetail.aset_lain)}
+                </div>
               </div>
             </div>
 

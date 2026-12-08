@@ -147,6 +147,8 @@ export const NTB_FLAG_LABEL = {
   KEMBAR_PROD_BELI: { text: "Biaya Produksi & Beli Kembar", tone: "amber" },
   NON_G_ADA_PEMBELIAN: { text: "Ada Biaya Pembelian", tone: "amber" },
   TK_NOL: { text: "Pekerja 0", tone: "slate" },
+  ASET_NOL: { text: "Aset 0 (Ada Pendapatan)", tone: "amber" },
+  KBLI_KOSONG: { text: "KBLI Kosong", tone: "rose" },
   "MBG_RASIO_LUAR_1.15_1.20": { text: "Perlu Cek Margin", tone: "indigo" },
   RASIO_NTB_LUAR_RENTANG: { text: "Margin Tidak Biasa", tone: "amber" },
   BIAYA_ANTARA_GT_TOTAL_PENG: { text: "Rincian > Total Biaya", tone: "rose" },

@@ -357,13 +357,13 @@ export function GuideModal() {
           <div className="rounded-xl border border-slate-200 p-3">
             <div className="font-semibold text-slate-900">2. Cek KBLI</div>
             <p className="mt-0.5 text-xs text-slate-600">
-              Cocokkan kode KBLI dengan kegiatan &amp; produk usaha. Centang baris yang tepat atau ubah satu per satu (default remark <span className="font-mono font-semibold">#DC_01</span>).
+              Cocokkan kode KBLI dengan kegiatan &amp; produk usaha. Centang baris yang tepat atau ubah satu per satu; baris yang KBLI-nya berubah otomatis masuk ke Konfirmasi Data dengan uraian Perbaikan KBLI beserta rincian kategorinya.
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 p-3">
             <div className="font-semibold text-slate-900">3. Nilai Minus (Rekap KBLI) &amp; Data Per Usaha (Ekstrim / IPAS)</div>
             <p className="mt-0.5 text-xs text-slate-600">
-              Cek KBLI dengan total NTB minus untuk dimintakan daftar usahanya ke Provinsi lewat Permintaan IPAS, lalu periksa saran angka perbaikan per individu usaha pada file Data Ekstrim atau balasan IPAS (default remark <span className="font-mono font-semibold">#DC_04</span>).
+              Cek KBLI dengan total NTB minus untuk dimintakan daftar usahanya ke Provinsi lewat Permintaan IPAS, lalu periksa saran angka perbaikan per individu usaha pada file Data Ekstrim atau balasan IPAS.
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 p-3">

@@ -6,7 +6,7 @@ import ExcelJS from "exceljs";
 
 import { detectInputKindByFilename } from "../src/lib/engines/constants.js";
 import { normalizeKbli, routeKbliToPjkSheet } from "../src/lib/engines/common.js";
-import { inferPreferredCategory, searchMasterKbli, searchMasterKbliMulti } from "../src/lib/engines/kbliMaster.js";
+import { formatKbliKonfirmasiDeskripsi, inferPreferredCategory, searchMasterKbli, searchMasterKbliMulti } from "../src/lib/engines/kbliMaster.js";
 import { parseKbliWorkbook, exportVerifiedKbliBuffer } from "../src/lib/engines/kbliEngine.js";
 import {
   getChangedSuggestionVars,
@@ -820,5 +820,76 @@ test("KBLI status tab counts and recent-first sorting highlight newest checked i
   assert.deepEqual(
     teamRecent.map((r) => r.row_key),
     ["r4|1", "r3|1", "r2|1"]
+  );
+});
+
+test("Tabulasi NTB parser flags ASET_NOL, KBLI_KOSONG, and BIAYA_ANTARA_GT_TOTAL_PENG with unique row keys", async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Sheet1");
+  ws.addRow([
+    "kbli_akhir",
+    "Kabupaten/Kota",
+    "jumlah_unit_usaha",
+    "gaji_upah",
+    "biaya_produksi",
+    "biaya_pembelian",
+    "operasional",
+    "non_operasional",
+    "total_pengeluaran",
+    "pendapatan_utama",
+    "pendapatan_lain",
+    "total_pendapatan",
+    "ntb",
+    "aset_tanah",
+    "aset_lain",
+    "total_aset",
+    "total_tk",
+  ]);
+  // Row 2: empty KBLI with 1 unit
+  ws.addRow([null, "06", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  // Row 3: non-minus KBLI with zero asset despite revenue, and intermediate costs > total_pengeluaran
+  ws.addRow(["47111", "06", 5, 1000000, 0, 5000000, 1000000, 0, 4000000, 12000000, 0, 12000000, 6000000, 0, 0, 0, 5]);
+
+  const buf = await wb.xlsx.writeBuffer();
+  const res = await parseNtbWorkbook(buf);
+  assert.equal(res.summary.total_kbli, 2);
+  assert.equal(res.summary.empty_kbli_count, 1);
+  assert.equal(res.summary.zero_aset_count, 1);
+
+  const emptyItem = res.items.find((x) => !x.kbli);
+  assert.ok(emptyItem.row_key.startsWith("ROW_"));
+  assert.ok(emptyItem.flags.includes("KBLI_KOSONG"));
+
+  const asetNolItem = res.items.find((x) => x.kbli === "47111");
+  assert.equal(asetNolItem.row_key, "47111");
+  assert.ok(asetNolItem.flags.includes("ASET_NOL"));
+  assert.ok(asetNolItem.flags.includes("BIAYA_ANTARA_GT_TOTAL_PENG"));
+});
+
+test("KBLI Konfirmasi Deskripsi Usulan unifies to Perbaikan KBLI with sector title and zero #DC_ codes", () => {
+  // Exact RA/PAUD keyword hint stays intact cleanly
+  assert.equal(
+    formatKbliKonfirmasiDeskripsi({
+      kbliFinal: "85103",
+      alasan: "#DC_01: Pendidikan Prasekolah Keagamaan Islam (RA/PAUD)",
+    }),
+    "Perbaikan KBLI: Pendidikan Prasekolah Keagamaan Islam (RA/PAUD)"
+  );
+
+  // Technical/generic system notes drop #DC_ and normalize to clean Master KBLI title
+  const resNoise = formatKbliKonfirmasiDeskripsi({
+    kbliFinal: "47779",
+    alasan: "Cocok rincian (oksigen) pada Perdagangan Eceran Bahan Kimia",
+  });
+  assert.ok(resNoise.startsWith("Perbaikan KBLI: Perdagangan Eceran"));
+  assert.ok(!resNoise.includes("#DC_"));
+
+  // Custom detail typed in modal attaches cleanly after master title
+  assert.equal(
+    formatKbliKonfirmasiDeskripsi({
+      kbliFinal: "95291",
+      alasan: "Menjahit permak pakaian keliling",
+    }),
+    "Perbaikan KBLI: Aktivitas Vermak Pakaian (Menjahit permak pakaian keliling)"
   );
 });

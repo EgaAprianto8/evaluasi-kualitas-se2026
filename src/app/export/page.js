@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Download, CheckCircle2, AlertCircle, Trash2, Upload, Eye, Lock } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
+import { getMasterKbliItem } from "@/lib/engines/kbliMaster";
 import { isOwnedByOtherActor } from "@/lib/syncState";
 import { fmtDraftNilai, fmtWib } from "@/lib/formatters";
 import Badge from "@/components/Badge";
@@ -215,6 +216,9 @@ export default function ExportPage() {
                 {pagedDrafts.map((d) => {
                   const val = d.validation || {};
                   const hasAsal = d.nilai_asal !== null && d.nilai_asal !== undefined && d.nilai_asal !== "";
+                  const isKbliVar = /kbli|r13g|r9g/i.test(String(d.variabel || ""));
+                  const usulanKbliInfo = isKbliVar && d.nilai_usulan ? getMasterKbliItem(d.nilai_usulan) : null;
+                  const asalKbliInfo = isKbliVar && hasAsal ? getMasterKbliItem(d.nilai_asal) : null;
                   return (
                     <tr key={d.id} className="hover:bg-slate-50/60">
                       <td className="px-4 py-3 align-top text-slate-700">
@@ -233,9 +237,15 @@ export default function ExportPage() {
                         <div className="font-mono font-bold text-slate-900">
                           {fmtDraftNilai(d.variabel, d.nilai_usulan)}
                         </div>
+                        {usulanKbliInfo && (
+                          <div className="mt-0.5 text-[11px] font-medium text-emerald-700">
+                            {usulanKbliInfo.judul}
+                          </div>
+                        )}
                         {hasAsal && (
                           <div className="mt-0.5 text-[11px] text-slate-500">
                             Nilai awal: <span className="font-mono">{fmtDraftNilai(d.variabel, d.nilai_asal)}</span>
+                            {asalKbliInfo ? ` — ${asalKbliInfo.judul}` : ""}
                           </div>
                         )}
                         {d.deskripsi && (
@@ -357,7 +367,12 @@ export default function ExportPage() {
         subtitle={`Sheet Sektor: ${detailDraft?.validation?.target_sheet || detailDraft?.target_sheet || "-"} · Sumber: ${SOURCE_LABEL[detailDraft?.source] || detailDraft?.source || "-"}`}
         maxWidth="max-w-2xl"
       >
-        {detailDraft && (
+        {detailDraft && (() => {
+          const isKbliVar = /kbli|r13g|r9g/i.test(String(detailDraft.variabel || ""));
+          const draftKbliInfo = detailDraft.kbli ? getMasterKbliItem(detailDraft.kbli) : null;
+          const origKbliInfo = isKbliVar && detailDraft.nilai_asal ? getMasterKbliItem(detailDraft.nilai_asal) : null;
+          const newKbliInfo = isKbliVar && detailDraft.nilai_usulan ? getMasterKbliItem(detailDraft.nilai_usulan) : null;
+          return (
           <div className="space-y-4 text-xs text-slate-700">
             <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
               <div>
@@ -376,6 +391,9 @@ export default function ExportPage() {
                   {detailDraft.ub_umkm || "UMKM"} · Kategori {detailDraft.kategori || "-"} · KBLI{" "}
                   <span className="font-mono">{detailDraft.kbli || "-"}</span>
                 </div>
+                {draftKbliInfo?.judul && (
+                  <div className="mt-0.5 text-[11px] text-slate-600">{draftKbliInfo.judul}</div>
+                )}
               </div>
               <div>
                 <div className="text-[11px] text-slate-400">Sheet Sektor Tujuan (PJK)</div>
@@ -400,6 +418,16 @@ export default function ExportPage() {
                     Nilai mentah: {String(detailDraft.nilai_asal)}
                   </div>
                 )}
+                {origKbliInfo && (
+                  <div className="mt-2 space-y-1 rounded-lg border border-slate-200/80 bg-slate-50 p-2.5 text-[11px] text-slate-700">
+                    <div className="font-semibold text-slate-900">
+                      Kat. {origKbliInfo.kategori} — {origKbliInfo.judul}
+                    </div>
+                    {origKbliInfo.deskripsi && (
+                      <p className="leading-relaxed text-slate-600">{origKbliInfo.deskripsi}</p>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
@@ -410,12 +438,28 @@ export default function ExportPage() {
                 <div className="mt-0.5 font-mono text-[11px] text-emerald-700">
                   Nilai mentah tertulis: {String(detailDraft.nilai_usulan ?? "")}
                 </div>
+                {newKbliInfo && (
+                  <div className="mt-2 space-y-1 rounded-lg border border-emerald-200/80 bg-white/85 p-2.5 text-[11px] text-emerald-950">
+                    <div className="font-semibold text-emerald-900">
+                      Kat. {newKbliInfo.kategori} — {newKbliInfo.judul}
+                    </div>
+                    {newKbliInfo.deskripsi && (
+                      <p className="leading-relaxed text-emerald-900/80">{newKbliInfo.deskripsi}</p>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
+            {isKbliVar && (origKbliInfo || newKbliInfo) && (
+              <div className="text-[11px] text-slate-400">
+                Rincian judul dan cakupan KBLI di atas hanya ditampilkan di web sebagai panduan; isi file Excel tetap hanya menulis kode KBLI pada Kolom N.
+              </div>
+            )}
+
             <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3.5">
               <div>
-                <div className="text-[11px] font-medium text-slate-400">Deskripsi Usulan &amp; Kode Catatan (Kolom M Excel)</div>
+                <div className="text-[11px] font-medium text-slate-400">Deskripsi Usulan (Kolom M Excel)</div>
                 <div className="mt-0.5 font-medium text-slate-900">{detailDraft.deskripsi || "-"}</div>
               </div>
               {detailDraft.keterangan && detailDraft.keterangan !== detailDraft.deskripsi && (
@@ -468,7 +512,8 @@ export default function ExportPage() {
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
       </Modal>
     </div>
   );

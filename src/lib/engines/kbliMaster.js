@@ -851,3 +851,43 @@ export function getKeywordHint(text, allowedCats = null, fields = null) {
   }
   return findHintInText(upper, upper, { isTrade, isMake, allowedSet });
 }
+
+/** Builds a clean, uniform Kolom M ("Deskripsi Usulan") string for KBLI Konfirmasi Data without #DC_ codes. */
+export function formatKbliKonfirmasiDeskripsi({ rec = {}, kbliFinal = "", alasan = "" } = {}) {
+  const code = normalizeKbli(kbliFinal || rec?.rec_kbli || rec?.kbli_asal);
+  const masterItem = code ? getMasterKbliItem(code) : null;
+  const masterTitle =
+    masterItem?.judul ||
+    (code && code === normalizeKbli(rec?.rec_kbli) ? String(rec?.rec_judul || "").trim() : "") ||
+    "";
+
+  const cleaned = String(alasan || "")
+    .replace(/^#DC_\d{2}:\s*/i, "")
+    .trim();
+
+  if (/^Perbaikan KBLI\b/i.test(cleaned)) {
+    return cleaned;
+  }
+
+  const isSystemNoise =
+    !cleaned ||
+    /^Mengikuti saran$/i.test(cleaned) ||
+    /^Sesuai kondisi lapangan$/i.test(cleaned) ||
+    /^Layer\s+\d/i.test(cleaned) ||
+    /^Cocok\s+(rincian|uraian|aturan|kata)/i.test(cleaned) ||
+    /^Perlu cek/i.test(cleaned) ||
+    /^Perbaikan KBLI dari\s+\d+/i.test(cleaned);
+
+  if (isSystemNoise) {
+    return masterTitle ? `Perbaikan KBLI: ${masterTitle}` : code ? `Perbaikan KBLI (${code})` : "Perbaikan KBLI";
+  }
+
+  if (masterTitle) {
+    if (cleaned.toLowerCase().includes(masterTitle.toLowerCase())) {
+      return `Perbaikan KBLI: ${cleaned}`;
+    }
+    return `Perbaikan KBLI: ${masterTitle} (${cleaned})`;
+  }
+
+  return `Perbaikan KBLI: ${cleaned}`;
+}

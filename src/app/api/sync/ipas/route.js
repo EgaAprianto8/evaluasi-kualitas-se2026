@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { apiErrorResponse, requireApiActor } from "@/lib/apiUtils";
-import { addIpasDraftDb, deleteIpasDraftDb } from "@/lib/syncRepository";
+import { addIpasDraftDb, addIpasDraftsBatchDb, deleteIpasDraftDb } from "@/lib/syncRepository";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +9,11 @@ export async function POST(request) {
     const body = await request.json().catch(() => ({}));
     const auth = await requireApiActor(body.actor_name);
     if (auth.error) return auth.error;
+
+    if (Array.isArray(body.drafts)) {
+      const res = await addIpasDraftsBatchDb({ drafts: body.drafts, actorName: auth.actor });
+      return NextResponse.json({ ok: true, ...res });
+    }
 
     const res = await addIpasDraftDb({ draft: body.draft || body, actorName: auth.actor });
     return NextResponse.json({ ok: true, ...res });
