@@ -17,6 +17,7 @@ export async function POST(request) {
     const res = await upsertEkstrimDecisionDb({
       rowKey,
       payload: body.payload || {},
+      expectedSourceHashes: body.expected_source_hashes || null,
       actorName: auth.actor,
     });
     return NextResponse.json({ ok: true, ...res });

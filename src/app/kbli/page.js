@@ -151,6 +151,7 @@ export default function KbliPage() {
       setActiveRow(null);
     } catch (err) {
       toast.error(err.message);
+      if (err?.status === 409 || err?.status === 403) setActiveRow(null);
     }
   };
 
@@ -667,26 +668,35 @@ export default function KbliPage() {
 
                       <td className="px-4 py-3 align-top">
                         {dec ? (
-                          <div className="space-y-1">
-                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700">
+                          <div className="flex flex-col items-start gap-1.5">
+                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
                               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                               {dec.kbli_final === r.kbli_asal
                                 ? "Tetap"
                                 : `${dec.kategori_final} ${dec.kbli_final}`}
                             </span>
-                            {dec.updated_by_name && (
-                              <div
-                                className="inline-flex flex-wrap items-center gap-1 text-[10px] text-slate-400"
-                                title={dec.updated_at ? fmtWib(dec.updated_at) : undefined}
-                              >
-                                {lockedByOther && <Lock className="h-2.5 w-2.5 text-amber-600" />}
-                                <span>
-                                  Oleh: {dec.updated_by_name}
-                                  {lockedByOther ? " (Terkunci)" : ""}
-                                  {dec.updated_at ? ` · ${fmtRelativeAge(dec.updated_at)}` : ""}
+                            {dec.updated_by_name && (() => {
+                              const actorLabel = String(dec.updated_by_name).trim();
+                              const actorInitial = actorLabel ? actorLabel.charAt(0).toUpperCase() : "T";
+                              return (
+                                <span
+                                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600"
+                                  title={dec.updated_at ? fmtWib(dec.updated_at) : undefined}
+                                >
+                                  <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-slate-200 text-[9px] font-bold text-slate-700">
+                                    {actorInitial}
+                                  </span>
+                                  <span className="font-medium capitalize text-slate-700">
+                                    Oleh {actorLabel}
+                                  </span>
+                                  {dec.updated_at && (
+                                    <span className="text-[10px] text-slate-400">
+                                      · {fmtRelativeAge(dec.updated_at)}
+                                    </span>
+                                  )}
                                 </span>
-                              </div>
-                            )}
+                              );
+                            })()}
                           </div>
                         ) : (
                           <span

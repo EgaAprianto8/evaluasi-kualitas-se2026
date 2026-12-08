@@ -20,6 +20,7 @@ export async function POST(request) {
       decisions: [{ row_key: rowKey, ...decision }],
       konfirmasiDrafts: body.konfirmasi_draft ? [body.konfirmasi_draft] : [],
       deleteKonfSourceKeys: body.konfirmasi_draft ? [] : [rowKey],
+      expectedSourceHashes: body.expected_source_hashes || null,
       actorName: auth.actor,
       actionLabel: `Cek KBLI: ${body.nama_usaha || rowKey} → ${decision.kategori_final || ""} ${decision.kbli_final || ""}`.trim(),
     });

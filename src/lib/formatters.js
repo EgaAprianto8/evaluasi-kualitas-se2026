@@ -144,7 +144,7 @@ export const KBLI_ERROR_LABEL = {
 
 export const NTB_FLAG_LABEL = {
   NTB_MINUS: { text: "NTB Minus", tone: "rose" },
-  KEMBAR_PROD_BELI: { text: "Biaya Produksi & Beli Kembar", tone: "amber" },
+  KEMBAR_PROD_BELI: { text: "Biaya Produksi & Beli Sama", tone: "amber" },
   NON_G_ADA_PEMBELIAN: { text: "Ada Biaya Pembelian", tone: "amber" },
   TK_NOL: { text: "Pekerja 0", tone: "slate" },
   ASET_NOL: { text: "Aset 0 (Ada Pendapatan)", tone: "amber" },

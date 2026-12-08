@@ -178,8 +178,8 @@ export const INPUT_UPLOAD_GUIDE = [
   {
     key: "dashboard",
     label: "Monitoring Sebaran Usaha",
-    portalNav: "01. Tabel Dashboard Data Processing",
-    pattern: "PUBLIKASI__1._Sebaran_Usaha_*.xlsx",
+    portalNav: "01. Tabel Dashboard Data Processing → Usaha",
+    pattern: "[PUBLIKASI]_1._Sebaran_Usaha_Menurut_Status_Badan_Usaha_*.xlsx",
     menu: "Beranda",
     priority: "Opsional",
     desc: "Tabel publikasi sebaran badan usaha antar wilayah pada halaman Beranda.",

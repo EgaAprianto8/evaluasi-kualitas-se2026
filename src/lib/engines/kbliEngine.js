@@ -342,63 +342,16 @@ export async function parseKbliWorkbook(arrayBuffer) {
   return { summary, records };
 }
 
-export async function exportVerifiedKbliBuffer(srcBuffer, records, decisions, options = {}) {
-  const onlyReviewed = Boolean(options?.onlyReviewed);
+export async function exportVerifiedKbliBuffer(srcBuffer, records, decisions) {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(srcBuffer);
-  const ws = wb.getWorksheet("Sheet1") || wb.getWorksheet(1);
 
-  if (onlyReviewed) {
-    const outWb = new ExcelJS.Workbook();
-    const outWs = outWb.addWorksheet(ws.name || "Sheet1");
-    for (let c = 1; c <= 28; c += 1) {
-      const colW = ws.getColumn(c)?.width;
-      if (colW) outWs.getColumn(c).width = colW;
-    }
-
-    // Preserve exact header row values and basic styling
-    const headerSrc = ws.getRow(1);
-    const headerDst = outWs.getRow(1);
-    for (let c = 1; c <= 28; c += 1) {
-      const srcCell = headerSrc.getCell(c);
-      const dstCell = headerDst.getCell(c);
-      dstCell.value = srcCell.value;
-      if (srcCell.font) dstCell.font = { ...srcCell.font };
-      if (srcCell.fill) dstCell.fill = { ...srcCell.fill };
-      if (srcCell.alignment) dstCell.alignment = { ...srcCell.alignment };
-      if (srcCell.border) dstCell.border = { ...srcCell.border };
-    }
-    if (headerSrc.height) headerDst.height = headerSrc.height;
-
-    let updatedCount = 0;
-    let outRowIdx = 2;
-    for (const rec of records) {
-      const dec = decisions?.[rec.row_key];
-      if (!dec) continue;
-      const srcRow = ws.getRow(rec.excel_row);
-      const dstRow = outWs.getRow(outRowIdx);
-
-      for (let c = 1; c <= 28; c += 1) {
-        dstRow.getCell(c).value = srcRow.getCell(c).value;
-      }
-
-      const status = dec.status_verifikasi || "Sudah Verifikasi";
-      const katFinal = normalizeCategory(dec.kategori_final || rec.kategori_asal);
-      const kbliFinal = normalizeKbli(dec.kbli_final || rec.kbli_asal);
-
-      dstRow.getCell(25).value = status;
-      dstRow.getCell(27).value = katFinal;
-      const cKbli = dstRow.getCell(28);
-      cKbli.value = kbliFinal;
-      cKbli.numFmt = "@";
-
-      updatedCount += 1;
-      outRowIdx += 1;
-    }
-
-    const out = await outWb.xlsx.writeBuffer();
-    return { buffer: out, updated_count: updatedCount, total_rows: updatedCount };
+  const existingSheet2 = wb.getWorksheet("Sudah Diperiksa");
+  if (existingSheet2) {
+    wb.removeWorksheet(existingSheet2.id);
   }
+
+  const ws = wb.getWorksheet("Sheet1") || wb.getWorksheet(1);
 
   let updatedCount = 0;
   for (const rec of records) {
@@ -415,6 +368,40 @@ export async function exportVerifiedKbliBuffer(srcBuffer, records, decisions, op
     cKbli.value = kbliFinal;
     cKbli.numFmt = "@";
     updatedCount += 1;
+  }
+
+  // Sheet 2: Hanya baris yang sudah diperiksa, tepat mengikuti struktur kolom bawaan (1..28)
+  const reviewedWs = wb.addWorksheet("Sudah Diperiksa");
+  for (let c = 1; c <= 28; c += 1) {
+    const colW = ws.getColumn(c)?.width;
+    if (colW) reviewedWs.getColumn(c).width = colW;
+  }
+
+  const headerSrc = ws.getRow(1);
+  const headerDst = reviewedWs.getRow(1);
+  for (let c = 1; c <= 28; c += 1) {
+    const srcCell = headerSrc.getCell(c);
+    const dstCell = headerDst.getCell(c);
+    dstCell.value = srcCell.value;
+    if (srcCell.font) dstCell.font = { ...srcCell.font };
+    if (srcCell.fill) dstCell.fill = { ...srcCell.fill };
+    if (srcCell.alignment) dstCell.alignment = { ...srcCell.alignment };
+    if (srcCell.border) dstCell.border = { ...srcCell.border };
+  }
+  if (headerSrc.height) headerDst.height = headerSrc.height;
+
+  let outRowIdx = 2;
+  for (const rec of records) {
+    const dec = decisions?.[rec.row_key];
+    if (!dec) continue;
+    const srcRow = ws.getRow(rec.excel_row);
+    const dstRow = reviewedWs.getRow(outRowIdx);
+
+    for (let c = 1; c <= 28; c += 1) {
+      dstRow.getCell(c).value = srcRow.getCell(c).value;
+    }
+    dstRow.getCell(28).numFmt = "@";
+    outRowIdx += 1;
   }
 
   const out = await wb.xlsx.writeBuffer();

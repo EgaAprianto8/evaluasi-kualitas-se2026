@@ -24,6 +24,7 @@ import { exportIpasBuffer, parseIpasWorkbook } from "@/lib/engines/ipasEngine";
 import { parseDashboardWorkbook } from "@/lib/engines/dashboardEngine";
 import {
   auditBusinessMetrics,
+  buildDefaultIpasRule,
   parseEkstrimWorkbook,
   parseNtbWorkbook,
   simulateHealthyFix,
@@ -66,7 +67,9 @@ async function apiJson(url, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.detail || `Permintaan gagal (${res.status})`);
+    const err = new Error(data.detail || `Permintaan gagal (${res.status})`);
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -76,6 +79,7 @@ export function SessionProvider({ children }) {
   const router = useRouter();
 
   const fileBuffersRef = useRef({});
+  const lastRefreshAtRef = useRef(0);
   const [inputMeta, setInputMeta] = useState(buildEmptyInputsMeta);
   const [loading, setLoading] = useState(true);
   const [lastSavedAt, setLastSavedAt] = useState(null);
@@ -336,6 +340,7 @@ export function SessionProvider({ children }) {
       try {
         const data = await apiJson("/api/sync/state", { method: "GET" });
         await hydrateFromNeonPayload(data, { mergeLocalIdbFiles });
+        lastRefreshAtRef.current = Date.now();
         if (!silent) {
           toast.success("Data terbaru berhasil disinkronkan dari database.");
         }
@@ -350,6 +355,18 @@ export function SessionProvider({ children }) {
     [hydrateFromNeonPayload]
   );
 
+  const buildExpectedHashes = useCallback(
+    (slots = []) => {
+      const hashes = {};
+      for (const s of slots) {
+        const sha = String(inputMeta?.[s]?.sha256 || "").trim();
+        if (sha) hashes[s] = sha;
+      }
+      return hashes;
+    },
+    [inputMeta]
+  );
+
   useEffect(() => {
     if (pathname === "/login") {
       setLoading(false);
@@ -361,6 +378,7 @@ export function SessionProvider({ children }) {
         const data = await apiJson("/api/sync/state", { method: "GET" });
         if (!cancelled) {
           await hydrateFromNeonPayload(data, { mergeLocalIdbFiles: true });
+          lastRefreshAtRef.current = Date.now();
         }
       } catch (err) {
         if (!cancelled) {
@@ -393,6 +411,22 @@ export function SessionProvider({ children }) {
       cancelled = true;
     };
   }, [pathname, hydrateFromNeonPayload, parseSingleSlot]);
+
+  useEffect(() => {
+    if (pathname === "/login" || typeof window === "undefined") return;
+    const maybeSilentRefresh = () => {
+      if (document.visibilityState === "hidden") return;
+      if (loading || dbStatus.syncing) return;
+      if (Date.now() - lastRefreshAtRef.current < 20000) return;
+      refreshFromNeon({ silent: true });
+    };
+    window.addEventListener("focus", maybeSilentRefresh);
+    document.addEventListener("visibilitychange", maybeSilentRefresh);
+    return () => {
+      window.removeEventListener("focus", maybeSilentRefresh);
+      document.removeEventListener("visibilitychange", maybeSilentRefresh);
+    };
+  }, [pathname, loading, dbStatus.syncing, refreshFromNeon]);
 
   const recordLocalLog = useCallback((actionType, summaryText, updatedAt, actor) => {
     const resolvedActor = normalizeActorName(actor);
@@ -664,6 +698,7 @@ export function SessionProvider({ children }) {
               index1: rec.index1,
             },
             konfirmasi_draft: newDraft,
+            expected_source_hashes: buildExpectedHashes(["kbli", "konfirmasi"]),
             actor_name: actor,
           }),
         });
@@ -677,10 +712,22 @@ export function SessionProvider({ children }) {
       } catch (err) {
         setKbliDecisions(prevKbli);
         setKonfirmasiDrafts(prevKonf);
+        if (err?.status === 409 || err?.status === 403) {
+          refreshFromNeon({ silent: true });
+        }
         throw err;
       }
     },
-    [kbliByKey, actorName, kbliDecisions, konfirmasiDrafts, buildSyncedKonfirmasiDrafts, recordLocalLog]
+    [
+      kbliByKey,
+      actorName,
+      kbliDecisions,
+      konfirmasiDrafts,
+      buildSyncedKonfirmasiDrafts,
+      buildExpectedHashes,
+      refreshFromNeon,
+      recordLocalLog,
+    ]
   );
 
   const deleteKbliDecisionsBatch = useCallback(
@@ -803,6 +850,7 @@ export function SessionProvider({ children }) {
           body: JSON.stringify({
             decisions: addedDecisions,
             konfirmasi_drafts: addedKonfDrafts,
+            expected_source_hashes: buildExpectedHashes(["kbli", "konfirmasi"]),
             action_label: label,
             actor_name: actor,
           }),
@@ -812,10 +860,22 @@ export function SessionProvider({ children }) {
       } catch (err) {
         setKbliDecisions(prevKbli);
         setKonfirmasiDrafts(prevKonf);
+        if (err?.status === 409 || err?.status === 403) {
+          refreshFromNeon({ silent: true });
+        }
         throw err;
       }
     },
-    [actorName, kbliDecisions, konfirmasiDrafts, kbliByKey, buildSyncedKonfirmasiDrafts, recordLocalLog]
+    [
+      actorName,
+      kbliDecisions,
+      konfirmasiDrafts,
+      kbliByKey,
+      buildSyncedKonfirmasiDrafts,
+      buildExpectedHashes,
+      refreshFromNeon,
+      recordLocalLog,
+    ]
   );
 
   const bulkDeleteKbliDecisions = useCallback(
@@ -898,6 +958,7 @@ export function SessionProvider({ children }) {
           body: JSON.stringify({
             decisions: addedDecisions,
             konfirmasi_drafts: addedKonfDrafts,
+            expected_source_hashes: buildExpectedHashes(["kbli", "konfirmasi"]),
             action_label: `Batch KBLI (${mode}: ${applied} usaha)`,
             actor_name: actor,
           }),
@@ -907,11 +968,23 @@ export function SessionProvider({ children }) {
       } catch (err) {
         setKbliDecisions(prevKbli);
         setKonfirmasiDrafts(prevKonf);
+        if (err?.status === 409 || err?.status === 403) {
+          refreshFromNeon({ silent: true });
+        }
         toast.error(err.message || "Gagal menyimpan batch KBLI ke database.");
         return { applied: 0 };
       }
     },
-    [actorName, kbliDecisions, konfirmasiDrafts, kbliData.records, buildSyncedKonfirmasiDrafts, recordLocalLog]
+    [
+      actorName,
+      kbliDecisions,
+      konfirmasiDrafts,
+      kbliData.records,
+      buildSyncedKonfirmasiDrafts,
+      buildExpectedHashes,
+      refreshFromNeon,
+      recordLocalLog,
+    ]
   );
 
   const upsertKonfirmasiDraftsBatch = useCallback(
@@ -954,16 +1027,23 @@ export function SessionProvider({ children }) {
       try {
         const res = await apiJson("/api/sync/konfirmasi", {
           method: "POST",
-          body: JSON.stringify({ items: normalized, actor_name: actor }),
+          body: JSON.stringify({
+            items: normalized,
+            expected_source_hashes: buildExpectedHashes(["konfirmasi", "ekstrim"]),
+            actor_name: actor,
+          }),
         });
         recordLocalLog("konfirmasi", `Simpan ${normalized.length} draft Konfirmasi Data`, res.updated_at, actor);
         return normalized;
       } catch (err) {
         setKonfirmasiDrafts(prevKonf);
+        if (err?.status === 409 || err?.status === 403) {
+          refreshFromNeon({ silent: true });
+        }
         throw err;
       }
     },
-    [actorName, konfirmasiDrafts, recordLocalLog]
+    [actorName, konfirmasiDrafts, buildExpectedHashes, refreshFromNeon, recordLocalLog]
   );
 
   const upsertKonfirmasiDraft = useCallback(
@@ -1117,6 +1197,44 @@ export function SessionProvider({ children }) {
     [actorName, ipasDrafts, recordLocalLog]
   );
 
+  const updateIpasDraft = useCallback(
+    async (id, patch) => {
+      const actor = normalizeActorName(actorName);
+      const prevIpas = ipasDrafts;
+      const target = prevIpas.find((d) => d.id === id);
+      if (!target) throw new Error("Permintaan IPAS tidak ditemukan.");
+      const owner = target.created_by_name || target.nama;
+      if (isOwnedByOtherActor(owner, actor)) {
+        throw new Error(`Permintaan IPAS ini dibuat oleh ${owner} dan tidak dapat diubah oleh ${actor}.`);
+      }
+
+      const rule = String(patch?.rule ?? target.rule ?? "").trim();
+      if (!rule) throw new Error("Syarat filter IPAS tidak boleh kosong.");
+      const deskripsi = String(patch?.deskripsi ?? target.deskripsi ?? "").trim();
+      const variabel = String(patch?.variabel ?? target.variabel ?? "semua variabel").trim() || "semua variabel";
+      const dup = prevIpas.some(
+        (d) => d.id !== id && (d.satker || SATKER_CODE) === (target.satker || SATKER_CODE) && d.rule === rule
+      );
+      if (dup) throw new Error("Permintaan dengan syarat filter ini sudah ada di antrean.");
+
+      const nextDraft = { ...target, deskripsi, variabel, rule };
+      setIpasDrafts(prevIpas.map((d) => (d.id === id ? nextDraft : d)));
+
+      try {
+        const res = await apiJson("/api/sync/ipas", {
+          method: "PATCH",
+          body: JSON.stringify({ id, draft: nextDraft, actor_name: actor }),
+        });
+        recordLocalLog("ipas", `Ubah permintaan IPAS: ${deskripsi || rule.slice(0, 60)}`, res.updated_at, actor);
+        return res.draft || nextDraft;
+      } catch (err) {
+        setIpasDrafts(prevIpas);
+        throw err;
+      }
+    },
+    [actorName, ipasDrafts, recordLocalLog]
+  );
+
   const deleteIpasDraft = useCallback(
     async (id) => {
       const actor = normalizeActorName(actorName);
@@ -1251,28 +1369,14 @@ export function SessionProvider({ children }) {
         const bufEntry = await ensureSourceBuffer(kind);
         const ts = new Date().toISOString().replace(/[:\-T]/g, "").slice(0, 14);
         if (kind === "kbli") {
-          const onlyReviewed = options?.onlyReviewed !== false;
-          const reviewedCount = Object.keys(kbliDecisions).length;
-          if (onlyReviewed && reviewedCount === 0) {
-            toast.error(
-              "Belum ada hasil pemeriksaan KBLI (0 baris). Periksa di menu Cek KBLI lalu klik Terima atau Tetap dahulu."
-            );
-            return;
-          }
-          const res = await exportVerifiedKbliBuffer(bufEntry.bytes, kbliData.records, kbliDecisions, {
-            onlyReviewed,
-          });
+          const res = await exportVerifiedKbliBuffer(bufEntry.bytes, kbliData.records, kbliDecisions);
           triggerBlobDownload(
             res.buffer,
-            onlyReviewed
-              ? `3206_kbli_hasil_pemeriksaan_${ts}.xlsx`
-              : `3206_verified_lengkap_${ts}.xlsx`,
+            `3206_KBLI_Terverifikasi_${ts}.xlsx`,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           );
           toast.success(
-            onlyReviewed
-              ? `File hasil pemeriksaan KBLI (${res.updated_count} baris terverifikasi) siap.`
-              : `Salinan lengkap file KBLI (${res.updated_count} dari ${res.total_rows} baris diperbarui) siap.`
+            `File KBLI Terverifikasi (${res.updated_count} dari ${res.total_rows} usaha diperiksa · 2 sheet) siap.`
           );
         } else if (kind === "konfirmasi") {
           const res = await exportKonfirmasiBuffer(
@@ -1460,7 +1564,17 @@ export function SessionProvider({ children }) {
       datasets: {
         kbliRecords: kRecs.map((r) => ({ ...r, decision: kbliDecisions[r.row_key] || null })),
         kbliDecisions,
-        ntbItems: ntbData.items || [],
+        ntbItems: (ntbData.items || []).map((it) => ({
+          ...it,
+          ipas_rule: buildDefaultIpasRule({
+            kbli: it.kbli,
+            kat: it.kategori,
+            nUsaha: it.n_usaha,
+            ntb: it.ntb,
+            beli: it.biaya_pembelian,
+            flags: it.flags || [],
+          }),
+        })),
         ekstrimRecords: eRecs.map((r) => {
           const owners = Array.from(
             new Set([
@@ -1470,7 +1584,8 @@ export function SessionProvider({ children }) {
           );
           const lockedBy = owners.find((o) => isOwnedByOtherActor(o, actorName)) || "";
           const freshAudit = auditBusinessMetrics(r);
-          const freshSuggestion = simulateHealthyFix(r);
+          const isUb = String(r.ub_umkm || "UMKM").toUpperCase() === "UB";
+          const freshSuggestion = isUb ? null : simulateHealthyFix(r);
           return {
             ...r,
             audit: freshAudit,
@@ -1546,6 +1661,7 @@ export function SessionProvider({ children }) {
         deleteKonfirmasiDraft,
         addIpasDraft,
         addIpasDraftsBatch,
+        updateIpasDraft,
         deleteIpasDraft,
         logout,
       }}

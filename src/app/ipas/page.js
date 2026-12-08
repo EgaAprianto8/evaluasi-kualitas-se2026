@@ -1,56 +1,32 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Download, Info, Lock, Plus, Search, Trash2, Upload } from "lucide-react";
+import { useState } from "react";
+import { Download, Edit3, Info, Plus, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
 import { isOwnedByOtherActor } from "@/lib/syncState";
 import Badge from "@/components/Badge";
-import Modal from "@/components/Modal";
+import IpasRequestModal from "@/components/IpasRequestModal";
 import TablePagination from "@/components/TablePagination";
 
-const IPAS_TEMPLATES = [
-  {
-    key: "kbli_minus",
-    label: "Usaha per Kode KBLI (NTB Minus)",
-    deskripsi: "Mencari daftar usaha KBLI tertentu yang total biayanya melebihi pendapatan (NTB minus)",
-    rule: "Kab. Tasikmalaya (3206), KBLI [isi 5 digit] — usaha dengan total biaya lebih besar dari pendapatan",
-  },
-  {
-    key: "tk_ekstrim",
-    label: "Tenaga Kerja Tidak Wajar",
-    deskripsi: "Mencari usaha dengan jumlah tenaga kerja >= 100 orang di Kab. Tasikmalaya",
-    rule: "Kab. Tasikmalaya (3206), jml_tenaga_kerja >= 100",
-  },
-  {
-    key: "isian_9999",
-    label: "Isian Kode Pengisi (9999 / 99999)",
-    deskripsi: "Mencari usaha dengan isian angka pengisi 9999 pada komponen keuangan",
-    rule: "Kab. Tasikmalaya (3206), komponen keuangan mengandung angka 9999",
-  },
-  {
-    key: "nama_usaha",
-    label: "Cari Nama Usaha Tertentu",
-    deskripsi: "Mencari usaha spesifik sesuai nama perusahaan",
-    rule: "nama_usaha = [isi nama usaha] dan kab = 3206",
-  },
-];
-
 export default function IpasPage() {
-  const { summary, addIpasDraft, deleteIpasDraft, triggerExport, loadSingleSlotFile } = useSession();
+  const {
+    summary,
+    addIpasDraft,
+    updateIpasDraft,
+    deleteIpasDraft,
+    triggerExport,
+    loadSingleSlotFile,
+  } = useSession();
   const [modalOpen, setModalOpen] = useState(false);
-  const [deskripsi, setDeskripsi] = useState("");
-  const [varMode, setVarMode] = useState("ALL");
-  const [selectedVars, setSelectedVars] = useState([]);
-  const [varSearch, setVarSearch] = useState("");
-  const [customVariabel, setCustomVariabel] = useState("");
-  const [rule, setRule] = useState("Kab. Tasikmalaya (3206), ");
+  const [editingDraft, setEditingDraft] = useState(null);
   const [showTips, setShowTips] = useState(false);
   const [existingPage, setExistingPage] = useState(1);
   const [existingPageSize, setExistingPageSize] = useState(25);
 
   const existing = summary?.datasets?.ipasExisting || [];
   const drafts = summary?.datasets?.ipasDrafts || [];
+
   const safeExistingPage = Math.min(
     existingPage,
     Math.max(1, Math.ceil(existing.length / Math.max(1, existingPageSize)))
@@ -59,51 +35,34 @@ export default function IpasPage() {
     (safeExistingPage - 1) * existingPageSize,
     safeExistingPage * existingPageSize
   );
-  const ipasVarsCombined = useMemo(() => {
-    const list = new Set([
-      ...Object.values(summary?.constants?.std_vars?.UMKM || {}),
-      ...Object.values(summary?.constants?.std_vars?.UB || {}),
-      ...(summary?.constants?.vars_umkm || []),
-      ...(summary?.constants?.vars_ub || []),
-    ]);
-    return Array.from(list).filter(Boolean);
-  }, [summary]);
 
-  const filteredVars = useMemo(() => {
-    const ql = varSearch.trim().toLowerCase();
-    return ipasVarsCombined.filter((v) => !ql || v.toLowerCase().includes(ql));
-  }, [ipasVarsCombined, varSearch]);
-
-  const applyTemplate = (tpl) => {
-    setDeskripsi(tpl.deskripsi);
-    setRule(tpl.rule);
+  const openCreateModal = () => {
+    setEditingDraft(null);
+    setModalOpen(true);
   };
 
-  const toggleSelectedVar = (v) => {
-    setSelectedVars((prev) => (prev.includes(v) ? prev.filter((x) => x !== v) : [...prev, v]));
+  const openEditModal = (d) => {
+    setEditingDraft(d);
+    setModalOpen(true);
   };
 
-  const handleCreate = async (e) => {
-    e.preventDefault();
-    const resolvedVar =
-      varMode === "ALL"
-        ? "semua variabel"
-        : customVariabel.trim() || selectedVars.join(", ") || "semua variabel";
+  const handleModalSubmit = async ({ deskripsi, variabel, rule }) => {
     try {
-      await addIpasDraft({
-        nama: summary?.actor_name || "Tim 3206",
-        satker: "3206",
-        deskripsi,
-        variabel: resolvedVar,
-        rule,
-      });
-      toast.success("Permintaan data ditambahkan ke antrean.");
+      if (editingDraft?.id) {
+        await updateIpasDraft(editingDraft.id, { deskripsi, variabel, rule });
+        toast.success("Permintaan data berhasil diperbarui.");
+      } else {
+        await addIpasDraft({
+          nama: summary?.actor_name || "Tim 3206",
+          satker: "3206",
+          deskripsi,
+          variabel,
+          rule,
+        });
+        toast.success("Permintaan data ditambahkan ke antrean.");
+      }
       setModalOpen(false);
-      setDeskripsi("");
-      setVarMode("ALL");
-      setSelectedVars([]);
-      setCustomVariabel("");
-      setRule("Kab. Tasikmalaya (3206), ");
+      setEditingDraft(null);
     } catch (err) {
       toast.error(err.message);
     }
@@ -129,7 +88,7 @@ export default function IpasPage() {
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={() => setModalOpen(true)}
+            onClick={openCreateModal}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
             <Plus className="h-3.5 w-3.5" /> Buat Permintaan
@@ -207,40 +166,57 @@ export default function IpasPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {drafts.map((d) => (
-                  <tr key={d.id}>
-                    <td className="px-4 py-3 align-top">
-                      <Badge tone="blue">{d.satker}</Badge>
-                      <div className="mt-1 text-[11px] text-slate-500">
-                        Oleh: {d.created_by_name || d.nama || "Tim 3206"}
+                {drafts.map((d) => {
+                  const ownerName = String(d.created_by_name || d.nama || "Tim 3206").trim();
+                  const ownerInitial = ownerName ? ownerName.charAt(0).toUpperCase() : "T";
+                  const ownedByOther = isOwnedByOtherActor(ownerName, summary?.actor_name);
+                  return (
+                  <tr key={d.id} className="hover:bg-slate-50/60">
+                    <td className="px-4 py-3 align-top whitespace-nowrap">
+                      <div className="flex flex-col items-start gap-1.5">
+                        <Badge tone="blue">{d.satker}</Badge>
+                        <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600">
+                          <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-slate-200 text-[9px] font-bold text-slate-700">
+                            {ownerInitial}
+                          </span>
+                          <span className="font-medium capitalize text-slate-700">Oleh {ownerName}</span>
+                        </span>
                       </div>
                     </td>
                     <td className="px-4 py-3 align-top">
                       <div className="font-medium text-slate-800">{d.deskripsi}</div>
-                      <div className="mt-0.5 text-[11px] text-slate-500">Variabel: {d.variabel}</div>
+                      <div className="mt-1 text-[11px] text-slate-500">Variabel: {d.variabel}</div>
                     </td>
-                    <td className="max-w-md px-4 py-3 align-top text-slate-700">{d.rule}</td>
-                    <td className="px-4 py-3 text-right align-top">
-                      {isOwnedByOtherActor(d.created_by_name || d.nama, summary?.actor_name) ? (
-                        <span
-                          className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] text-slate-500"
-                          title={`Dibuat oleh ${d.created_by_name || d.nama} — terkunci untuk akun lain`}
-                        >
-                          <Lock className="h-3 w-3" /> Terkunci
-                        </span>
+                    <td className="max-w-md whitespace-pre-line px-4 py-3 align-top leading-relaxed text-slate-700">
+                      {d.rule}
+                    </td>
+                    <td className="px-4 py-3 text-right align-top whitespace-nowrap">
+                      {!ownedByOther ? (
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(d)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                            title="Edit syarat/kriteria permintaan ini"
+                          >
+                            <Edit3 className="h-3 w-3" /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(d.id)}
+                            className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
+                            title="Hapus permintaan saya"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(d.id)}
-                          className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
-                          title="Hapus permintaan saya"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        <span className="text-[11px] text-slate-400">Hanya lihat</span>
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -326,136 +302,17 @@ export default function IpasPage() {
         </div>
       </section>
 
-      <Modal
+      <IpasRequestModal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title="Buat Permintaan Data (IPAS)"
-        subtitle="Pilih pola cepat atau tulis deskripsi & syarat data usaha yang ingin ditarik Tim IT Provinsi."
-        maxWidth="max-w-2xl"
-      >
-        <form onSubmit={handleCreate} className="space-y-4 text-xs">
-          <div>
-            <div className="mb-1.5 font-medium text-slate-700">Contoh Cepat (Klik untuk Mengisi):</div>
-            <div className="flex flex-wrap gap-1.5">
-              {IPAS_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.key}
-                  type="button"
-                  onClick={() => applyTemplate(tpl)}
-                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-800"
-                >
-                  {tpl.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1 block font-medium text-slate-700">
-              Apa yang Ingin Dicari? (Kolom Deskripsi)
-            </label>
-            <input
-              required
-              type="text"
-              value={deskripsi}
-              onChange={(e) => setDeskripsi(e.target.value)}
-              placeholder="Contoh: Mencari daftar usaha KBLI 46323 dengan NTB minus di Kab. Tasikmalaya"
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 outline-none focus:border-orange-500"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <label className="block font-medium text-slate-700">Variabel / Kolom Data yang Diminta</label>
-            <div className="flex flex-wrap gap-3">
-              <label className="flex cursor-pointer items-center gap-1.5 text-slate-700">
-                <input
-                  type="radio"
-                  name="varMode"
-                  checked={varMode === "ALL"}
-                  onChange={() => setVarMode("ALL")}
-                />
-                <span>Semua Variabel (Disarankan oleh Provinsi)</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-1.5 text-slate-700">
-                <input
-                  type="radio"
-                  name="varMode"
-                  checked={varMode === "CUSTOM"}
-                  onChange={() => setVarMode("CUSTOM")}
-                />
-                <span>Pilih Variabel Tertentu</span>
-              </label>
-            </div>
-
-            {varMode === "CUSTOM" && (
-              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <input
-                  type="text"
-                  value={customVariabel}
-                  onChange={(e) => setCustomVariabel(e.target.value)}
-                  placeholder="Tulis manual atau pilih dari daftar rincian di bawah..."
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 outline-none focus:border-orange-500"
-                />
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-                  <input
-                    type="text"
-                    value={varSearch}
-                    onChange={(e) => setVarSearch(e.target.value)}
-                    placeholder="Cari rincian kuesioner (mis. KBLI, Pekerja, Pendapatan, Biaya)..."
-                    className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 outline-none"
-                  />
-                </div>
-                <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-slate-200 bg-white p-2">
-                  {filteredVars.slice(0, 40).map((v) => (
-                    <label key={v} className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 hover:bg-slate-50">
-                      <input
-                        type="checkbox"
-                        checked={selectedVars.includes(v)}
-                        onChange={() => toggleSelectedVar(v)}
-                      />
-                      <span className="text-slate-700">{v}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div>
-            <label className="mb-1 block font-medium text-slate-700">
-              Syarat / Kriteria Pencarian (Kolom Rule — Bahasa Jelas / Kriteria Angka)
-            </label>
-            <textarea
-              required
-              rows={3}
-              value={rule}
-              onChange={(e) => setRule(e.target.value)}
-              placeholder="Contoh: Kab. Tasikmalaya (3206), KBLI 46323, usaha dengan biaya lebih besar daripada pendapatan"
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 outline-none focus:border-orange-500"
-            />
-            <p className="mt-1 text-[11px] text-slate-400">
-              Sebutkan wilayah (<b>3206</b>), KBLI/kategori, serta kondisi usaha yang dicari.
-            </p>
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setModalOpen(false)}
-              className="rounded-lg border border-slate-200 px-3.5 py-2 font-medium text-slate-700"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-orange-600 px-4 py-2 font-semibold text-white hover:bg-orange-700"
-            >
-              Simpan Antrean
-            </button>
-          </div>
-        </form>
-      </Modal>
+        onClose={() => {
+          setModalOpen(false);
+          setEditingDraft(null);
+        }}
+        summary={summary}
+        mode={editingDraft ? "edit" : "create"}
+        initialDraft={editingDraft}
+        onSubmit={handleModalSubmit}
+      />
     </div>
   );
 }

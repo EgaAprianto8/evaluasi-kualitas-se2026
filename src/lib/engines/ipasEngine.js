@@ -78,11 +78,20 @@ export async function exportIpasBuffer(srcBuffer, drafts) {
 
     lastNum += 1;
     ws.getCell(nextRow, 1).value = lastNum;
-    ws.getCell(nextRow, 2).value = String(d.nama || "Tim 3206").trim();
+
+    const setTextCell = (col, textVal) => {
+      const cell = ws.getCell(nextRow, col);
+      cell.value = textVal;
+      cell.numFmt = "@";
+      return cell;
+    };
+
+    setTextCell(2, String(d.nama || "Tim 3206").trim());
     ws.getCell(nextRow, 3).value = /^\d+$/.test(satker) ? Number(satker) : satker;
-    ws.getCell(nextRow, 4).value = String(d.deskripsi || "").trim();
-    ws.getCell(nextRow, 5).value = String(d.variabel || "semua variabel").trim();
-    ws.getCell(nextRow, 6).value = rule;
+    setTextCell(4, String(d.deskripsi || "").trim());
+    setTextCell(5, String(d.variabel || "semua variabel").trim());
+    const ruleCell = setTextCell(6, rule);
+    ruleCell.alignment = { ...(ruleCell.alignment || {}), wrapText: true, vertical: "top" };
     existingRules.add(`${satker}|${rule}`);
     nextRow += 1;
     appended += 1;

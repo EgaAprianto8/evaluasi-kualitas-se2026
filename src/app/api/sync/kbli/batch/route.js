@@ -20,6 +20,7 @@ export async function POST(request) {
       decisions,
       konfirmasiDrafts,
       deleteKonfSourceKeys: decisions.map((d) => d.row_key).filter(Boolean),
+      expectedSourceHashes: body.expected_source_hashes || null,
       actorName: auth.actor,
       actionLabel: body.action_label || `Batch KBLI (${decisions.length} usaha)`,
     });

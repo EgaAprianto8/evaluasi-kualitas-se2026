@@ -416,19 +416,74 @@ export default function HomePage() {
 
       {/* Monitoring Sebaran Usaha (Rapi: 4 Kolom Ringkas per Status Badan Usaha) */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5">
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">Monitoring Sebaran Usaha</h2>
-            <p className="text-xs text-slate-500">
-              Ringkasan perbandingan jumlah usaha menurut status badan usaha per wilayah.
-            </p>
-          </div>
-        </div>
+        {(() => {
+          const dashInfo = inputsMap.dashboard || {};
+          const dashSt = sourceStatusMap.dashboard || {};
+          const dashUpdated = dashInfo.syncedAt || dashSt.synced_at || null;
+          const dashFresh = getFileFreshness(dashUpdated);
+          return (
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-semibold text-slate-900">Monitoring Sebaran Usaha</h2>
+                  <Badge tone={dashFresh.tone}>{dashFresh.label}</Badge>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Ringkasan perbandingan jumlah usaha menurut status badan usaha per wilayah.{" "}
+                  <span className="text-slate-400">
+                    (Unduh dari{" "}
+                    <a
+                      href={SE2026_SOURCE_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-orange-700 hover:underline"
+                    >
+                      Portal SE2026
+                    </a>{" "}
+                    → <b>01. Tabel Dashboard Data Processing</b> → <b>Usaha</b> →{" "}
+                    <span className="font-mono">[PUBLIKASI]_1._Sebaran_Usaha_...xlsx</span>)
+                  </span>
+                </p>
+              </div>
+              <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50/80 px-3.5 py-2 text-xs font-semibold text-orange-800 transition hover:bg-orange-100">
+                <Upload className="h-3.5 w-3.5" />
+                {dashInfo.exists ? "Perbarui Data Sebaran (.xlsx)" : "Upload Data Sebaran (.xlsx)"}
+                <input
+                  type="file"
+                  accept=".xlsx"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    if (f) loadSingleSlotFile("dashboard", f);
+                  }}
+                />
+              </label>
+            </div>
+          );
+        })()}
 
         {tables.length === 0 ? (
-          <p className="py-6 text-center text-xs text-slate-400">
-            Belum ada file Monitoring Sebaran Usaha yang dimuat.
-          </p>
+          <div className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-xs text-slate-400">
+            <div>Belum ada file Monitoring Sebaran Usaha yang dimuat.</div>
+            <div className="mt-1 text-[11px] text-slate-400">
+              Ambil file <span className="font-mono">[PUBLIKASI]_1._Sebaran_Usaha_Menurut_Status_Badan_Usaha_*.xlsx</span> di folder{" "}
+              <b>01. Tabel Dashboard Data Processing → Usaha</b>.
+            </div>
+            <label className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
+              <Upload className="h-3.5 w-3.5" /> Upload File Sebaran Usaha (.xlsx)
+              <input
+                type="file"
+                accept=".xlsx"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (f) loadSingleSlotFile("dashboard", f);
+                }}
+              />
+            </label>
+          </div>
         ) : (
           <div className="space-y-4">
             {tables.map((t, idx) => {

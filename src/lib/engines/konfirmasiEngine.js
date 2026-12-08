@@ -175,29 +175,36 @@ export async function exportKonfirmasiBuffer(srcBuffer, drafts, listUbSet, listU
       c1.value = { formula: `IF(COUNTA(B${targetRow}:P${targetRow})=0,"",ROW()-2)` };
     }
 
-    ws.getCell(targetRow, 2).value = String(d.kab_kota || SATKER_NAME);
-    ws.getCell(targetRow, 3).value = String(d.kecamatan || "") || null;
-    ws.getCell(targetRow, 4).value = String(d.desa || "") || null;
-    ws.getCell(targetRow, 5).value = String(d.sls || "") || null;
-    ws.getCell(targetRow, 6).value = String(d.sub_sls || "") || null;
-    ws.getCell(targetRow, 7).value = aid || null;
-    ws.getCell(targetRow, 8).value = String(d.index_1 || "") || null;
-    ws.getCell(targetRow, 9).value = String(d.code_identity || "") || null;
-    ws.getCell(targetRow, 10).value = String(d.nama_usaha || "") || null;
-    ws.getCell(targetRow, 11).value = String(d.ub_umkm || "UMKM").toUpperCase();
-    ws.getCell(targetRow, 12).value = variabel || null;
-    ws.getCell(targetRow, 13).value = String(d.deskripsi || "").trim();
+    const writeTextCell = (col, val) => {
+      const cell = ws.getCell(targetRow, col);
+      cell.value = val;
+      if (val !== null) cell.numFmt = "@";
+      return cell;
+    };
+
+    writeTextCell(2, String(d.kab_kota || SATKER_NAME));
+    writeTextCell(3, String(d.kecamatan || "") || null);
+    writeTextCell(4, String(d.desa || "") || null);
+    writeTextCell(5, String(d.sls || "") || null);
+    writeTextCell(6, String(d.sub_sls || "") || null);
+    writeTextCell(7, aid || null);
+    writeTextCell(8, String(d.index_1 || "") || null);
+    writeTextCell(9, String(d.code_identity || "") || null);
+    writeTextCell(10, String(d.nama_usaha || "") || null);
+    writeTextCell(11, String(d.ub_umkm || "UMKM").toUpperCase());
+    writeTextCell(12, variabel || null);
+    writeTextCell(13, String(d.deskripsi || "").trim());
 
     const nilai = d.nilai_usulan;
     const cNilai = ws.getCell(targetRow, 14);
     cNilai.value = nilai;
-    if (typeof nilai === "string" && /^\d{5}$/.test(nilai)) {
+    if (typeof nilai === "string") {
       cNilai.numFmt = "@";
     }
 
-    ws.getCell(targetRow, 15).value = String(d.tindak_lanjut || "Belum");
+    writeTextCell(15, String(d.tindak_lanjut || "Belum"));
     // Kolom P diperuntukkan bagi penjelasan tindak lanjut dari PJK Pusat/Provinsi (bukan catatan daerah)
-    if (d.keterangan_pjk) ws.getCell(targetRow, 16).value = String(d.keterangan_pjk);
+    if (d.keterangan_pjk) writeTextCell(16, String(d.keterangan_pjk));
 
     if (dedupKey) seenKeys.add(dedupKey);
     writtenBySheet[sn] = (writtenBySheet[sn] || 0) + 1;

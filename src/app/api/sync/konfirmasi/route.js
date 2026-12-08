@@ -14,7 +14,11 @@ export async function POST(request) {
     if (items.length === 0) {
       return NextResponse.json({ detail: "Daftar draft konfirmasi kosong." }, { status: 400 });
     }
-    const res = await upsertKonfirmasiDraftsBatchDb({ items, actorName: auth.actor });
+    const res = await upsertKonfirmasiDraftsBatchDb({
+      items,
+      expectedSourceHashes: body.expected_source_hashes || null,
+      actorName: auth.actor,
+    });
     return NextResponse.json({ ok: true, ...res });
   } catch (err) {
     return apiErrorResponse(err, "Gagal menyimpan draft Konfirmasi Data ke database.");

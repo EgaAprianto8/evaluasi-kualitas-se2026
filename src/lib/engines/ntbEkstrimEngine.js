@@ -65,6 +65,47 @@ function suggestRealisticWorkers({ tkLaki = 0, tkPr = 0, totalTk = 0, skalaUsaha
   };
 }
 
+export function buildDefaultIpasRule({ kbli, kat, nUsaha, ntb, beli, flags = [] }) {
+  if (!kbli) {
+    return `Kab. Tasikmalaya (${SATKER_CODE})\n- usaha yang kode KBLI-nya masih kosong/null`;
+  }
+
+  const header = `Kab. Tasikmalaya (${SATKER_CODE}), KBLI ${kbli}`;
+  const clauses = [];
+
+  if (nUsaha > 0 && nUsaha <= 15) {
+    clauses.push(`- semua usaha pada KBLI ini (${nUsaha} usaha)`);
+    return `${header}\n${clauses.join("\n")}`;
+  }
+
+  if (ntb < 0 || flags.includes("NTB_MINUS")) {
+    clauses.push("- total biaya > pendapatan (NTB minus)");
+  }
+  if (kat && kat !== "G" && (beli > 0 || flags.includes("NON_G_ADA_PEMBELIAN") || flags.includes("KEMBAR_PROD_BELI"))) {
+    clauses.push("- usaha non-perdagangan yang mengisi biaya pembelian barang (R26c > 0)");
+  }
+  if (flags.includes("ASET_NOL")) {
+    clauses.push("- nilai total aset = 0 padahal usaha berpendapatan");
+  }
+  if (flags.includes("TK_NOL")) {
+    clauses.push("- jumlah tenaga kerja = 0 padahal usaha aktif");
+  }
+  if (flags.includes("BIAYA_ANTARA_GT_TOTAL_PENG")) {
+    clauses.push("- rincian komponen biaya > total pengeluaran");
+  }
+  if (flags.includes("MBG_RASIO_LUAR_1.15_1.20") && String(kbli) === "56290") {
+    clauses.push("- pendapatan/total biaya < 115% atau > 120% (khusus MBG 56290)");
+  }
+  if (flags.includes("RASIO_NTB_LUAR_RENTANG") && clauses.length === 0) {
+    clauses.push("- rasio NTB/output di luar kewajaran sektor");
+  }
+  if (clauses.length === 0) {
+    clauses.push("- semua usaha pada KBLI ini");
+  }
+
+  return `${header}\n${clauses.join("\n")}`;
+}
+
 export async function parseNtbWorkbook(arrayBuffer) {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(arrayBuffer);
@@ -200,16 +241,7 @@ export async function parseNtbWorkbook(arrayBuffer) {
       flags,
       suggestion,
       suggested_pjk_sheet: routing.sheet,
-      ipas_rule: !kbli
-        ? `Kab. Tasikmalaya (${SATKER_CODE}), usaha yang kode KBLI-nya masih kosong/null`
-        : `Kab. Tasikmalaya (${SATKER_CODE}), KBLI ${kbli}` +
-          (flags.includes("KEMBAR_PROD_BELI")
-            ? " — usaha dengan biaya produksi dan biaya pembelian sama/kembar"
-            : ntb < 0
-              ? " — usaha dengan total biaya lebih besar daripada pendapatan (NTB minus)"
-              : flags.includes("ASET_NOL")
-                ? " — usaha berpendapatan tetapi nilai aset masih 0"
-                : ""),
+      ipas_rule: buildDefaultIpasRule({ kbli, kat, nUsaha, ntb, beli, flags }),
     });
   });
 
@@ -297,8 +329,10 @@ function rebalanceAssets(finalOut, curAset, skipAssetRule) {
   return Math.round(targetAset);
 }
 
-export function auditBusinessMetrics(rec) {
+export function auditBusinessMetrics(rec, options = {}) {
   const { kat, kbli, isMbg, isSpecial, isLargeOrCorporate } = classifyEntityScope(rec);
+  const forceFull = Boolean(options?.forceFull);
+  const effectiveLarge = forceFull ? false : isLargeOrCorporate;
   const hasExplicitTk =
     (rec.total_tk_jk !== undefined && rec.total_tk_jk !== null && rec.total_tk_jk !== "") ||
     (rec.tk_laki !== undefined && rec.tk_laki !== null && rec.tk_laki !== "") ||
@@ -322,11 +356,11 @@ export function auditBusinessMetrics(rec) {
   const outputVal = calc.output_val;
   const ntbVal = calc.ntb_val;
   const ref = NTB_RATIO_RANGES[kat] || NTB_RATIO_RANGES.G;
-  const skipMikroRatio = isSpecial || isMbg || isLargeOrCorporate;
+  const skipMikroRatio = isSpecial || isMbg || effectiveLarge;
 
   const ratioNtb = outputVal > 0 ? ntbVal / outputVal : -1;
   const ratioAset = totAset > 0 ? outputVal / totAset : 0;
-  const skipAssetRatio = skipMikroRatio || (totAset > 0 && ratioAset > 3.5);
+  const skipAssetRatio = skipMikroRatio || (!forceFull && totAset > 0 && ratioAset > 3.5);
   const ratioUpah = ntbVal > 0 ? upah / ntbVal : 0;
   const ratioCogs = kat === "G" && pendUtama > 0 ? beli / pendUtama : 0;
   const ratioMbg = totPeng > 0 ? totPend / totPeng : 0;
@@ -391,9 +425,11 @@ export function auditBusinessMetrics(rec) {
   };
 }
 
-export function simulateHealthyFix(payload) {
+export function simulateHealthyFix(payload, options = {}) {
   const { kat, kbli, isMbg, isSpecial, isLargeOrCorporate } = classifyEntityScope(payload);
-  const skipMikroRatio = isSpecial || isMbg || isLargeOrCorporate;
+  const forceFull = Boolean(options?.forceFull);
+  const effectiveLarge = forceFull ? false : isLargeOrCorporate;
+  const skipMikroRatio = isSpecial || isMbg || effectiveLarge;
   const hasExplicitTk =
     (payload.total_tk_jk !== undefined && payload.total_tk_jk !== null && payload.total_tk_jk !== "") ||
     (payload.total_tk !== undefined && payload.total_tk !== null && payload.total_tk !== "") ||
@@ -661,7 +697,7 @@ export function simulateHealthyFix(payload) {
     // Tahap 3: Output / Total Aset (20% - 40%) khusus Mikro/UMK non-khusus dan tanpa penggelembungan ekstrim
     const finalOut = kat === "G" ? Math.max(50000, omzet - beli) : Math.max(50000, omzet);
     const prevAset = totAset;
-    const skipAssetRule = preserveSpecial || isLargeOrCorporate;
+    const skipAssetRule = preserveSpecial || effectiveLarge;
     totAset = rebalanceAssets(finalOut, totAset, skipAssetRule);
     if (totAset !== prevAset) {
       notes.push("Perkiraan total aset disesuaikan mengikuti rasio Output/Aset (20%–40%).");
@@ -738,12 +774,13 @@ export function simulateHealthyFix(payload) {
     total_pengeluaran_tahun: Math.round(totPeng),
     total_aset_tahun: Math.round(totAset),
   };
-  simulated.audit = auditBusinessMetrics(simulated);
+  simulated.audit = auditBusinessMetrics(simulated, { forceFull });
   simulated.notes = notes;
   return simulated;
 }
 
-export function getChangedSuggestionVars(orig = {}, sim = {}) {
+export function getChangedSuggestionVars(orig = {}, sim = null) {
+  if (!sim || typeof sim !== "object") return [];
   const mapping = [
     ["tk_laki", "tk_laki"],
     ["tk_pr", "tk_pr"],

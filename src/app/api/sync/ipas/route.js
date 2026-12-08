@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { apiErrorResponse, requireApiActor } from "@/lib/apiUtils";
-import { addIpasDraftDb, addIpasDraftsBatchDb, deleteIpasDraftDb } from "@/lib/syncRepository";
+import {
+  addIpasDraftDb,
+  addIpasDraftsBatchDb,
+  deleteIpasDraftDb,
+  updateIpasDraftDb,
+} from "@/lib/syncRepository";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +24,20 @@ export async function POST(request) {
     return NextResponse.json({ ok: true, ...res });
   } catch (err) {
     return apiErrorResponse(err, "Gagal menambah permintaan IPAS ke database.");
+  }
+}
+
+export async function PATCH(request) {
+  try {
+    const body = await request.json().catch(() => ({}));
+    const auth = await requireApiActor(body.actor_name);
+    if (auth.error) return auth.error;
+
+    const id = String(body.id || body.draft?.id || "").trim();
+    const res = await updateIpasDraftDb({ id, draft: body.draft || body, actorName: auth.actor });
+    return NextResponse.json({ ok: true, ...res });
+  } catch (err) {
+    return apiErrorResponse(err, "Gagal memperbarui permintaan IPAS di database.");
   }
 }
 

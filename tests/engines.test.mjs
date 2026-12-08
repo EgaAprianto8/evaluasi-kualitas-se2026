@@ -9,6 +9,7 @@ import { normalizeKbli, routeKbliToPjkSheet } from "../src/lib/engines/common.js
 import { formatKbliKonfirmasiDeskripsi, inferPreferredCategory, searchMasterKbli, searchMasterKbliMulti } from "../src/lib/engines/kbliMaster.js";
 import { parseKbliWorkbook, exportVerifiedKbliBuffer } from "../src/lib/engines/kbliEngine.js";
 import {
+  buildDefaultIpasRule,
   getChangedSuggestionVars,
   parseNtbWorkbook,
   parseEkstrimWorkbook,
@@ -254,25 +255,37 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   assert.equal(dRes.row_3206.kode, "3206");
   assert.equal(dRes.row_3278_kota.kode, "3278");
 
-  // Round-trip KBLI export leading zero preservation (full copy + filtered onlyReviewed)
+  // Round-trip 2-sheet KBLI export: Sheet 1 preserves original template & row positions without adding columns, Sheet 2 keeps only reviewed rows
   const firstRec = kRes.records[0];
+  const secondRec = kRes.records[1];
   const sampleDec = {
-    [firstRec.row_key]: { status_verifikasi: "Sudah Verifikasi (Usulan)", kategori_final: "A", kbli_final: "02402" },
+    [firstRec.row_key]: {
+      status_verifikasi: "Sudah Verifikasi (Usulan)",
+      kategori_final: "A",
+      kbli_final: "02402",
+      updated_by_name: "ega",
+    },
   };
   const expK = await exportVerifiedKbliBuffer(kbliBuf, kRes.records, sampleDec);
+  assert.equal(expK.updated_count, 1);
+  assert.equal(expK.total_rows, kRes.records.length);
   const wbKOut = new ExcelJS.Workbook();
   await wbKOut.xlsx.load(expK.buffer);
-  assert.equal(wbKOut.getWorksheet("Sheet1").getCell(firstRec.excel_row, 28).value, "02402");
 
-  const expKFiltered = await exportVerifiedKbliBuffer(kbliBuf, kRes.records, sampleDec, { onlyReviewed: true });
-  assert.equal(expKFiltered.updated_count, 1);
-  assert.equal(expKFiltered.total_rows, 1);
-  const wbKFilt = new ExcelJS.Workbook();
-  await wbKFilt.xlsx.load(expKFiltered.buffer);
-  const wsFilt = wbKFilt.getWorksheet("Sheet1");
+  const wsAll = wbKOut.getWorksheet("Sheet1");
+  assert.ok(wsAll);
+  assert.equal(wsAll.getCell(firstRec.excel_row, 28).value, "02402");
+  assert.equal(wsAll.getCell(firstRec.excel_row, 29).value, null);
+  assert.equal(wsAll.getCell(secondRec.excel_row, 28).value, null);
+  assert.equal(wsAll.getCell(1, 29).value, null);
+  assert.equal(wsAll.getCell(1, 31).value, null);
+
+  const wsFilt = wbKOut.getWorksheet("Sudah Diperiksa");
+  assert.ok(wsFilt);
   assert.equal(wsFilt.actualRowCount, 2);
   assert.equal(wsFilt.getCell(1, 1).value, "Assignment ID");
   assert.equal(wsFilt.getCell(2, 28).value, "02402");
+  assert.equal(wsFilt.getCell(2, 29).value, null);
 
   // Round-trip Konfirmasi Data export across multiple PJK sheets without overwriting existing rows
   const ghStartRow = 3 + (cRes.existing_by_sheet["G,H"]?.length || 0);
@@ -714,12 +727,22 @@ test("Updating source Excel files mid-workflow preserves teammates active progre
   assert.equal(mon.overview.kbli_reviewed, 2);
   assert.equal(mon.categories.find((c) => c.kategori === "M"), undefined);
 
-  // Exporting preserved decisions against shifted newKbliBuf writes to the right shifted Excel rows
-  const exp = await exportVerifiedKbliBuffer(newKbliBuf, parsedNewKbli.records, delta.kbliDecisions, { onlyReviewed: true });
+  // Exporting preserved decisions against shifted newKbliBuf writes to shifted Excel rows in Sheet1 & compact Sudah Diperiksa
+  const exp = await exportVerifiedKbliBuffer(newKbliBuf, parsedNewKbli.records, delta.kbliDecisions);
   assert.equal(exp.updated_count, 2);
+  assert.equal(exp.total_rows, 3);
   const wbExp = new ExcelJS.Workbook();
   await wbExp.xlsx.load(exp.buffer);
-  const wsExp = wbExp.getWorksheet("Sheet1");
+  const wsAllExp = wbExp.getWorksheet("Sheet1");
+  assert.equal(wsAllExp.getCell(2, 1).value, "A4");
+  assert.equal(wsAllExp.getCell(2, 28).value, "47211");
+  assert.equal(wsAllExp.getCell(3, 1).value, "A2");
+  assert.equal(wsAllExp.getCell(3, 25).value, "Sudah Verifikasi");
+  assert.equal(wsAllExp.getCell(3, 29).value, null);
+  assert.equal(wsAllExp.getCell(4, 1).value, "A1");
+  assert.equal(wsAllExp.getCell(4, 28).value, "45405");
+  const wsExp = wbExp.getWorksheet("Sudah Diperiksa");
+  assert.equal(wsExp.actualRowCount, 3);
   assert.equal(wsExp.getCell(2, 1).value, "A4");
   assert.equal(wsExp.getCell(2, 28).value, "47211");
   assert.equal(wsExp.getCell(3, 1).value, "A1");
@@ -892,4 +915,151 @@ test("KBLI Konfirmasi Deskripsi Usulan unifies to Perbaikan KBLI with sector tit
     }),
     "Perbaikan KBLI: Aktivitas Vermak Pakaian (Menjahit permak pakaian keliling)"
   );
+});
+
+test("UB simulation is safe against null suggestion and supports explicit forceFull trigger", () => {
+  const ubRow = {
+    nama_usaha: "PT CONTOH BESAR",
+    kategori: "C",
+    kbli_akhir: "14131",
+    ub_umkm: "UB",
+    skala_usaha: "besar",
+    pendapatan_utama_tahun: 1000000000,
+    biaya_produksi_tahun: 450000000,
+    biaya_operasional_tahun: 50000000,
+    biaya_upah_tahun: 100000000,
+    total_aset_tahun: 800000000,
+  };
+  assert.deepEqual(getChangedSuggestionVars(ubRow, null), []);
+
+  const passiveSim = simulateHealthyFix(ubRow);
+  assert.equal(passiveSim.total_aset_tahun, 800000000);
+  assert.equal(passiveSim.biaya_upah_tahun, 100000000);
+
+  const manualFullSim = simulateHealthyFix(ubRow, { forceFull: true });
+  assert.ok(manualFullSim.total_aset_tahun > 800000000);
+  assert.ok(manualFullSim.biaya_upah_tahun > 100000000);
+  assert.equal(manualFullSim.audit.issues.length, 0);
+});
+
+test("buildDefaultIpasRule generates multi-line criteria covering all flags with zero kembar", () => {
+  const multi = buildDefaultIpasRule({
+    kbli: "43212",
+    kat: "F",
+    nUsaha: 35,
+    ntb: -5000000,
+    beli: 1000000,
+    flags: ["NTB_MINUS", "KEMBAR_PROD_BELI", "ASET_NOL"],
+  });
+  const lines = multi.split("\n");
+  assert.equal(lines[0], "Kab. Tasikmalaya (3206), KBLI 43212");
+  assert.ok(lines.some((l) => l.includes("total biaya > pendapatan (NTB minus)")));
+  assert.ok(lines.some((l) => l.includes("R26c > 0")));
+  assert.ok(lines.some((l) => l.includes("aset = 0")));
+  assert.ok(!/kembar/i.test(multi));
+  assert.ok(!/lebih besar/i.test(multi));
+
+  const mbgKbli = buildDefaultIpasRule({
+    kbli: "56290",
+    kat: "I",
+    nUsaha: 188,
+    ntb: -304497995144,
+    beli: 0,
+    flags: ["NTB_MINUS", "MBG_RASIO_LUAR_1.15_1.20"],
+  });
+  assert.ok(mbgKbli.includes("- total biaya > pendapatan (NTB minus)"));
+  assert.ok(mbgKbli.includes("- pendapatan/total biaya < 115% atau > 120% (khusus MBG 56290)"));
+
+  const nonMbgSameFlag = buildDefaultIpasRule({
+    kbli: "56101",
+    kat: "I",
+    nUsaha: 50,
+    ntb: -1000000,
+    beli: 0,
+    flags: ["NTB_MINUS", "MBG_RASIO_LUAR_1.15_1.20"],
+  });
+  assert.ok(!/MBG 56290/i.test(nonMbgSameFlag));
+
+  const smallKbli = buildDefaultIpasRule({
+    kbli: "46323",
+    kat: "G",
+    nUsaha: 3,
+    ntb: -100,
+    beli: 0,
+    flags: ["NTB_MINUS"],
+  });
+  assert.ok(smallKbli.includes("\n- semua usaha pada KBLI ini (3 usaha)"));
+});
+
+test("IPAS and Konfirmasi Excel exports store symbolic/formula-prefix free text strictly as @ text cells", async () => {
+  const ipasTpl = new ExcelJS.Workbook();
+  const wsI = ipasTpl.addWorksheet("Sheet1");
+  wsI.addRow(["No", "Nama", "Satker", "Deskripsi", "Variabel", "Rule", "Link", "Tim"]);
+  const ipasBuf = await ipasTpl.xlsx.writeBuffer();
+
+  const samples = ["> 0", "= total biaya", "< 115%", "-", "+10", "Baris 1\n- baris 2", "@tag"];
+  const expI = await exportIpasBuffer(
+    ipasBuf,
+    samples.map((rule, idx) => ({
+      satker: "3206",
+      nama: idx === 0 ? "=ega" : "ega",
+      deskripsi: idx === 1 ? "+cek" : "-cek",
+      variabel: idx === 2 ? "@var" : "semua variabel",
+      rule,
+    }))
+  );
+  const wbI = new ExcelJS.Workbook();
+  await wbI.xlsx.load(expI.buffer);
+  const rWsI = wbI.getWorksheet("Sheet1");
+  for (let i = 0; i < samples.length; i += 1) {
+    const r = i + 2;
+    const ruleCell = rWsI.getCell(r, 6);
+    assert.equal(ruleCell.type, ExcelJS.ValueType.String);
+    assert.equal(ruleCell.value, samples[i]);
+    assert.equal(ruleCell.numFmt, "@");
+    assert.equal(rWsI.getCell(r, 2).numFmt, "@");
+    assert.equal(rWsI.getCell(r, 4).numFmt, "@");
+    assert.equal(rWsI.getCell(r, 5).numFmt, "@");
+  }
+
+  const konfTpl = new ExcelJS.Workbook();
+  const wsK = konfTpl.addWorksheet("G,H");
+  wsK.addRow(new Array(16).fill("H"));
+  wsK.addRow([]);
+  const konfBuf = await konfTpl.xlsx.writeBuffer();
+  const expK = await exportKonfirmasiBuffer(
+    konfBuf,
+    [
+      {
+        id: "k_txt",
+        target_sheet: "G,H",
+        kab_kota: "Kabupaten Tasikmalaya",
+        id_assignment: "A1",
+        index_1: "1",
+        nama_usaha: "=PT UJI TEKS",
+        ub_umkm: "UMKM",
+        variabel: "[Blok II] R13g. Kode KBLI",
+        deskripsi: "+Usulan\n- multi baris",
+        nilai_usulan: "+47111",
+        tindak_lanjut: "Belum",
+        keterangan_pjk: "@Catatan",
+      },
+    ],
+    new Set(),
+    new Set()
+  );
+  const wbK = new ExcelJS.Workbook();
+  await wbK.xlsx.load(expK.buffer);
+  const rWsK = wbK.getWorksheet("G,H");
+  for (const [col, expected] of [
+    [10, "=PT UJI TEKS"],
+    [13, "+Usulan\n- multi baris"],
+    [14, "+47111"],
+    [16, "@Catatan"],
+  ]) {
+    const c = rWsK.getCell(3, col);
+    assert.equal(c.type, ExcelJS.ValueType.String);
+    assert.equal(c.value, expected);
+    assert.equal(c.numFmt, "@");
+  }
 });

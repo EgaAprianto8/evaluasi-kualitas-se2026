@@ -2,7 +2,7 @@
 
 import { query, withTransaction } from "./db.js";
 import { ensureDbSchema } from "./dbSchema.js";
-import { SATKER_CODE, SATKER_NAME } from "./engines/constants.js";
+import { INPUT_SLOT_LABELS, SATKER_CODE, SATKER_NAME } from "./engines/constants.js";
 import {
   buildEmptyInputsMeta,
   computeExistingKonfirmasiPairs,
@@ -55,10 +55,47 @@ async function appendSyncLog(client, { actionType, summary, actorName }) {
   );
 }
 
+function ownershipSqlGuard(tableAlias, defaultParamIdx) {
+  return `(
+    TRIM(${tableAlias}.updated_by_name) = ''
+    OR LOWER(${tableAlias}.updated_by_name) = LOWER($${defaultParamIdx})
+    OR (
+      LOWER(EXCLUDED.updated_by_name) <> LOWER($${defaultParamIdx})
+      AND LOWER(${tableAlias}.updated_by_name) = LOWER(EXCLUDED.updated_by_name)
+    )
+  )`;
+}
+
+async function assertSourceFilesNotStale(client, expectedHashes = {}) {
+  if (!expectedHashes || typeof expectedHashes !== "object") return;
+  const entries = Object.entries(expectedHashes)
+    .map(([slot, sha]) => [String(slot || "").trim(), String(sha || "").trim()])
+    .filter(([slot, sha]) => Boolean(slot && sha));
+  if (entries.length === 0) return;
+
+  for (const [slot, expectedSha] of entries) {
+    const res = await client.query(
+      `SELECT file_name, file_sha256, synced_by_name
+       FROM source_sync_status
+       WHERE satker = $1 AND slot_key = $2
+       LIMIT 1`,
+      [SATKER_CODE, slot]
+    );
+    const cur = res.rows[0];
+    if (cur && cur.file_sha256 && cur.file_sha256 !== expectedSha) {
+      const label = INPUT_SLOT_LABELS[slot] || slot;
+      throw httpError(
+        409,
+        `File sumber "${label}" telah diperbarui menjadi "${cur.file_name}" oleh ${cur.synced_by_name}. Daftar otomatis disinkronkan ulang — silakan cek kembali sebelum menyimpan.`
+      );
+    }
+  }
+}
+
 async function bulkInsertKonfirmasiDrafts(client, items, actorName) {
   if (!items || items.length === 0) return;
   const actor = normalizeActorName(actorName);
-  await client.query(
+  const res = await client.query(
     `INSERT INTO konfirmasi_drafts (
       id, satker, source, source_key, target_sheet, kab_kota, kecamatan, desa,
       sls, sub_sls, id_assignment, index_1, code_identity, nama_usaha, ub_umkm,
@@ -99,7 +136,9 @@ async function bulkInsertKonfirmasiDrafts(client, items, actorName) {
       kategori = EXCLUDED.kategori,
       kbli = EXCLUDED.kbli,
       updated_by_name = EXCLUDED.updated_by_name,
-      updated_at = NOW()`,
+      updated_at = NOW()
+    WHERE ${ownershipSqlGuard("konfirmasi_drafts", 25)}
+    RETURNING id`,
     [
       items.map((d) => String(d.id || makeSyncId("konf"))),
       items.map(() => SATKER_CODE),
@@ -125,14 +164,22 @@ async function bulkInsertKonfirmasiDrafts(client, items, actorName) {
       items.map((d) => String(d.kategori || "")),
       items.map((d) => String(d.kbli || "")),
       items.map(() => actor),
+      DEFAULT_ACTOR_NAME,
     ]
   );
+  if ((res.rowCount || 0) < items.length) {
+    throw httpError(
+      409,
+      "Sebagian draft Konfirmasi Data baru saja diklaim oleh petugas lain. Daftar otomatis disinkronkan ulang."
+    );
+  }
 }
 
 async function bulkInsertKbliDecisions(client, entries, actorName) {
   if (!entries || entries.length === 0) return;
   const actor = normalizeActorName(actorName);
-  await client.query(
+  const uniqueKeys = Array.from(new Set(entries.map((d) => String(d.row_key))));
+  const res = await client.query(
     `INSERT INTO kbli_decisions (
       row_key, satker, assignment_id, index1, status_verifikasi, kategori_final,
       kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet,
@@ -156,7 +203,9 @@ async function bulkInsertKbliDecisions(client, entries, actorName) {
       sync_konfirmasi = EXCLUDED.sync_konfirmasi,
       target_sheet = EXCLUDED.target_sheet,
       updated_by_name = EXCLUDED.updated_by_name,
-      updated_at = NOW()`,
+      updated_at = NOW()
+    WHERE ${ownershipSqlGuard("kbli_decisions", 13)}
+    RETURNING row_key`,
     [
       entries.map((d) => String(d.row_key)),
       entries.map(() => SATKER_CODE),
@@ -170,8 +219,25 @@ async function bulkInsertKbliDecisions(client, entries, actorName) {
       entries.map((d) => d.sync_konfirmasi !== false),
       entries.map((d) => String(d.target_sheet || "")),
       entries.map(() => actor),
+      DEFAULT_ACTOR_NAME,
     ]
   );
+  if ((res.rowCount || 0) < uniqueKeys.length) {
+    const ownerRes = await client.query(
+      `SELECT updated_by_name
+       FROM kbli_decisions
+       WHERE satker = $1 AND row_key = ANY($2::text[])
+       LIMIT 1`,
+      [SATKER_CODE, uniqueKeys]
+    );
+    const winner = ownerRes.rows[0]?.updated_by_name;
+    throw httpError(
+      409,
+      winner
+        ? `Baris KBLI ini baru saja diklaim oleh ${winner}. Data otomatis disinkronkan ulang.`
+        : "Sebagian baris KBLI baru saja dikerjakan oleh petugas lain. Data otomatis disinkronkan ulang."
+    );
+  }
 }
 
 /** Fetches parsed source datasets + metadata (omitting file_bytes for zero wasted egress) and team decisions. */
@@ -562,7 +628,8 @@ async function assertOwnKbliRows(client, rowKeys, actor) {
   const res = await client.query(
     `SELECT row_key, updated_by_name
      FROM kbli_decisions
-     WHERE satker = $1 AND row_key = ANY($2::text[])`,
+     WHERE satker = $1 AND row_key = ANY($2::text[])
+     FOR UPDATE`,
     [SATKER_CODE, keys]
   );
   const foreign = res.rows.find((r) => isOwnedByOtherActor(r.updated_by_name, actor));
@@ -580,7 +647,8 @@ async function assertOwnKonfirmasiDraftIds(client, ids, actor) {
   const res = await client.query(
     `SELECT id, updated_by_name
      FROM konfirmasi_drafts
-     WHERE satker = $1 AND id = ANY($2::text[])`,
+     WHERE satker = $1 AND id = ANY($2::text[])
+     FOR UPDATE`,
     [SATKER_CODE, idList]
   );
   const foreign = res.rows.find((r) => isOwnedByOtherActor(r.updated_by_name, actor));
@@ -598,7 +666,8 @@ async function assertOwnKonfirmasiByKbliSourceKeys(client, sourceKeys, actor) {
   const res = await client.query(
     `SELECT source_key, updated_by_name
      FROM konfirmasi_drafts
-     WHERE satker = $1 AND source = 'kbli' AND source_key = ANY($2::text[])`,
+     WHERE satker = $1 AND source = 'kbli' AND source_key = ANY($2::text[])
+     FOR UPDATE`,
     [SATKER_CODE, keys]
   );
   const foreign = res.rows.find((r) => isOwnedByOtherActor(r.updated_by_name, actor));
@@ -614,12 +683,14 @@ export async function upsertKbliDecisionsBatch({
   decisions = [],
   konfirmasiDrafts = [],
   deleteKonfSourceKeys = [],
+  expectedSourceHashes = null,
   actorName,
   actionLabel,
 }) {
   await ensureDbSchema();
   const actor = normalizeActorName(actorName);
   return withTransaction(async (client) => {
+    await assertSourceFilesNotStale(client, expectedSourceHashes);
     const decisionKeys = decisions.map((d) => String(d.row_key || "")).filter(Boolean);
     const keysToDelete = Array.from(
       new Set([
@@ -722,10 +793,11 @@ export async function deleteKbliDecisionsDb({ rowKey = "", rowKeys = [], bulkMod
   });
 }
 
-export async function upsertKonfirmasiDraftsBatchDb({ items = [], actorName }) {
+export async function upsertKonfirmasiDraftsBatchDb({ items = [], expectedSourceHashes = null, actorName }) {
   await ensureDbSchema();
   const actor = normalizeActorName(actorName);
   return withTransaction(async (client) => {
+    await assertSourceFilesNotStale(client, expectedSourceHashes);
     await assertOwnKonfirmasiDraftIds(
       client,
       items.map((d) => d.id),
@@ -973,12 +1045,83 @@ export async function deleteIpasDraftDb({ id, actorName }) {
   });
 }
 
-export async function upsertEkstrimDecisionDb({ rowKey, payload, actorName }) {
+export async function updateIpasDraftDb({ id, draft, actorName }) {
+  await ensureDbSchema();
+  const actor = normalizeActorName(actorName);
+  const cleanId = String(id || "").trim();
+  if (!cleanId) throw httpError(400, "ID permintaan IPAS wajib diisi.");
+
+  const deskripsi = String(draft?.deskripsi || "").trim();
+  const variabel = String(draft?.variabel || "semua variabel").trim() || "semua variabel";
+  const rule = String(draft?.rule || "").trim();
+  if (!rule) throw httpError(400, "Syarat / kriteria (Kolom Rule) tidak boleh kosong.");
+
+  return withTransaction(async (client) => {
+    const existingRes = await client.query(
+      `SELECT id, satker, created_by_name, nama, created_at
+       FROM ipas_drafts
+       WHERE id = $1 AND satker = $2
+       LIMIT 1`,
+      [cleanId, SATKER_CODE]
+    );
+    if (existingRes.rowCount === 0) {
+      throw httpError(404, "Permintaan IPAS tidak ditemukan di database.");
+    }
+    const existing = existingRes.rows[0];
+    const owner = existing.created_by_name || existing.nama;
+    if (isOwnedByOtherActor(owner, actor)) {
+      throw httpError(
+        403,
+        `Permintaan IPAS ini dibuat oleh ${owner} dan tidak dapat diubah oleh ${actor}.`
+      );
+    }
+
+    const dupRes = await client.query(
+      `SELECT id FROM ipas_drafts WHERE satker = $1 AND rule = $2 AND id <> $3 LIMIT 1`,
+      [SATKER_CODE, rule, cleanId]
+    );
+    if (dupRes.rowCount > 0) {
+      throw httpError(409, "Permintaan dengan syarat filter ini sudah ada di antrean.");
+    }
+
+    await client.query(
+      `UPDATE ipas_drafts
+       SET deskripsi = $1, variabel = $2, rule = $3
+       WHERE id = $4 AND satker = $5`,
+      [deskripsi, variabel, rule, cleanId, SATKER_CODE]
+    );
+
+    await appendSyncLog(client, {
+      actionType: "ipas",
+      summary: `Ubah permintaan IPAS: ${deskripsi || rule.slice(0, 60)}`,
+      actorName: actor,
+    });
+    await touchActorLastActive(client, actor);
+
+    return {
+      draft: {
+        id: cleanId,
+        satker: existing.satker,
+        nama: existing.nama,
+        deskripsi,
+        variabel,
+        rule,
+        created_by_name: existing.created_by_name,
+        created_at: existing.created_at,
+      },
+      updated_at: new Date().toISOString(),
+      actor_name: actor,
+    };
+  });
+}
+
+export async function upsertEkstrimDecisionDb({ rowKey, payload, expectedSourceHashes = null, actorName }) {
   await ensureDbSchema();
   const actor = normalizeActorName(actorName);
   return withTransaction(async (client) => {
+    await assertSourceFilesNotStale(client, expectedSourceHashes);
     const existingRes = await client.query(
-      `SELECT updated_by_name FROM ekstrim_decisions WHERE row_key = $1 AND satker = $2 LIMIT 1`,
+      `SELECT updated_by_name FROM ekstrim_decisions WHERE row_key = $1 AND satker = $2 LIMIT 1 FOR UPDATE`,
       [String(rowKey), SATKER_CODE]
     );
     if (existingRes.rowCount > 0 && isOwnedByOtherActor(existingRes.rows[0].updated_by_name, actor)) {
@@ -987,15 +1130,23 @@ export async function upsertEkstrimDecisionDb({ rowKey, payload, actorName }) {
         `Penyesuaian data ekstrim ini dibuat oleh ${existingRes.rows[0].updated_by_name} dan tidak dapat diubah oleh ${actor}.`
       );
     }
-    await client.query(
+    const upsertRes = await client.query(
       `INSERT INTO ekstrim_decisions (row_key, satker, payload, updated_by_name, updated_at)
        VALUES ($1, $2, $3::jsonb, $4, NOW())
        ON CONFLICT (row_key) DO UPDATE SET
          payload = EXCLUDED.payload,
          updated_by_name = EXCLUDED.updated_by_name,
-         updated_at = NOW()`,
-      [String(rowKey), SATKER_CODE, JSON.stringify(payload || {}), actor]
+         updated_at = NOW()
+       WHERE ${ownershipSqlGuard("ekstrim_decisions", 5)}
+       RETURNING row_key`,
+      [String(rowKey), SATKER_CODE, JSON.stringify(payload || {}), actor, DEFAULT_ACTOR_NAME]
     );
+    if (upsertRes.rowCount === 0) {
+      throw httpError(
+        409,
+        "Penyesuaian data ekstrim ini baru saja diklaim oleh petugas lain. Data disinkronkan ulang."
+      );
+    }
     await appendSyncLog(client, {
       actionType: "ekstrim",
       summary: `Simpan penyesuaian data ekstrim (${rowKey})`,

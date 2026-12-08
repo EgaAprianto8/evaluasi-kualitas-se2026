@@ -21,10 +21,11 @@ import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
 import { isOwnedByOtherActor } from "@/lib/syncState";
 import { NTB_RATIO_RANGES } from "@/lib/engines/constants";
-import { fmtCompactRp, fmtPct, fmtRp, fmtWib, NTB_FLAG_LABEL } from "@/lib/formatters";
+import { fmtCompactRp, fmtPct, fmtRelativeAge, fmtRp, fmtWib, NTB_FLAG_LABEL } from "@/lib/formatters";
 import { getChangedSuggestionVars } from "@/lib/engines/ntbEkstrimEngine";
 import Badge from "@/components/Badge";
 import FormattedNumberInput from "@/components/FormattedNumberInput";
+import IpasRequestModal from "@/components/IpasRequestModal";
 import Modal from "@/components/Modal";
 import TablePagination from "@/components/TablePagination";
 
@@ -40,6 +41,67 @@ const EKSTRIM_EDIT_ROWS = [
   { group: "Rincian Pengeluaran", key: "biaya_non_operasional_tahun", stdKey: "non_operasional", label: "Biaya Non-Operasional", unit: "Rp" },
   { group: "Rincian Pengeluaran", key: "biaya_upah_tahun", stdKey: "upah", label: "Upah & Gaji Pekerja", unit: "Rp" },
   { group: "Aset", key: "total_aset_tahun", stdKey: "total_aset", label: "Total Nilai Aset", unit: "Rp" },
+];
+
+const SHORT_ISSUE_RULES = [
+  { key: "NTB_NEG", pattern: /nilai tambah \(ntb\) negatif/i, label: "NTB Negatif", tone: "rose" },
+  { key: "PENG_GT_PEND", pattern: /pengeluaran melebihi total pendapatan/i, label: "Pengeluaran >= Pendapatan", tone: "rose" },
+  { key: "TK_EKSTRIM", pattern: /jumlah pekerja tidak wajar/i, label: "Pekerja Ekstrem", tone: "rose" },
+  { key: "PROD_GT_BELI", pattern: /biaya produksi lebih besar/i, label: "Prod > Beli (G)", tone: "amber" },
+  { key: "RASIO_COGS", pattern: /porsi pembelian barang/i, label: "Rasio COGS", tone: "amber" },
+  { key: "RASIO_NTB", pattern: /proporsi nilai tambah/i, label: "Rasio NTB", tone: "amber" },
+  { key: "RASIO_ASET", pattern: /proporsi nilai aset/i, label: "Rasio Aset", tone: "amber" },
+  { key: "UPAH_TK0", pattern: /pekerja bernilai 0/i, label: "Upah > 0, TK = 0", tone: "rose" },
+  { key: "RASIO_UPAH", pattern: /proporsi biaya upah/i, label: "Rasio Upah", tone: "amber" },
+  { key: "MBG_RATIO", pattern: /katering perlu dicek/i, label: "Margin Katering", tone: "indigo" },
+  { key: "SPAM_9", pattern: /angka 9 berulang/i, label: "Angka 999...", tone: "rose" },
+];
+
+function summarizeIssueBadge(issueText) {
+  const txt = String(issueText || "");
+  for (const rule of SHORT_ISSUE_RULES) {
+    if (rule.pattern.test(txt)) return rule;
+  }
+  return { key: "OTHER", label: txt, tone: "amber" };
+}
+
+const SHORT_VAR_LABELS = {
+  tk_laki: "Tenaga Kerja",
+  tk_pr: "Tenaga Kerja",
+  tk_total: "Tenaga Kerja",
+  pendapatan_utama: "Pend. Utama",
+  pendapatan_lain: "Pend. Lain",
+  biaya_pembelian: "Biaya Beli",
+  biaya_produksi: "Biaya Prod",
+  operasional: "Biaya Ops",
+  non_operasional: "Non-Ops",
+  upah: "Upah",
+  total_aset: "Total Aset",
+};
+
+function summarizeChangedVarLabels(varKeys = []) {
+  return Array.from(new Set(varKeys.map((k) => SHORT_VAR_LABELS[k] || k)));
+}
+
+const ISSUE_PILL_CLS = {
+  rose: "border-rose-200 bg-rose-50 text-rose-700",
+  amber: "border-amber-200 bg-amber-50 text-amber-800",
+  indigo: "border-indigo-200 bg-indigo-50 text-indigo-700",
+  slate: "border-slate-200 bg-slate-100 text-slate-700",
+};
+
+function formatSkalaLabel(skalaRaw) {
+  const s = String(skalaRaw || "").trim();
+  if (!s) return "";
+  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+}
+
+const EKS_STATUS_TABS = [
+  { key: "", label: "Semua", activeCls: "bg-slate-800 text-white shadow-sm" },
+  { key: "PENDING", label: "Belum Dicek", activeCls: "bg-orange-600 text-white shadow-sm" },
+  { key: "MY_DRAFT", label: "Sudah Saya Cek", activeCls: "bg-emerald-600 text-white shadow-sm" },
+  { key: "TEAM_DONE", label: "Sudah Dicek Tim", activeCls: "bg-slate-900 text-white shadow-sm" },
+  { key: "MANUAL_UB", label: "Khusus UB (Manual)", activeCls: "bg-indigo-600 text-white shadow-sm" },
 ];
 
 function computeNtbDisplayMetrics(it) {
@@ -272,22 +334,27 @@ export default function NtbEkstrimPage() {
   const [ntbPage, setNtbPage] = useState(1);
   const [ntbPageSize, setNtbPageSize] = useState(50);
   const [rekapDetail, setRekapDetail] = useState(null);
+  const [ipasModalTarget, setIpasModalTarget] = useState(null);
   const [selectedNtbKeys, setSelectedNtbKeys] = useState(() => new Set());
   const [ntbBatchBusy, setNtbBatchBusy] = useState(false);
 
   // Filter & pagination Tab 2: Per Usaha (Ekstrim & Balasan IPAS)
+  const [eksStatusTab, setEksStatusTab] = useState("");
   const [eksQ, setEksQ] = useState("");
   const [eksKatFilter, setEksKatFilter] = useState("");
   const [eksKbliFilter, setEksKbliFilter] = useState("");
+  const [eksUbFilter, setEksUbFilter] = useState("");
+  const [eksAnomalyFilter, setEksAnomalyFilter] = useState("");
   const [eksSourceFilter, setEksSourceFilter] = useState("");
   const [eksPage, setEksPage] = useState(1);
-  const [eksPageSize, setEksPageSize] = useState(25);
+  const [eksPageSize, setEksPageSize] = useState(50);
 
   // Modal edit saran per usaha (Tab 2)
   const [activeRec, setActiveRec] = useState(null);
   const [form, setForm] = useState(null);
   const [remarkCode, setRemarkCode] = useState("#DC_04");
   const [alasan, setAlasan] = useState("Penyesuaian kewajaran data usaha");
+  const [forceFullAudit, setForceFullAudit] = useState(false);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -302,12 +369,28 @@ export default function NtbEkstrimPage() {
   const ipasDrafts = summary?.datasets?.ipasDrafts || [];
   const ipasExisting = summary?.datasets?.ipasExisting || [];
 
-  const queuedIpasRules = useMemo(() => {
-    const s = new Set();
-    for (const d of ipasDrafts) if (d?.rule) s.add(String(d.rule).trim());
-    for (const e of ipasExisting) if (e?.satker === "3206" && e?.rule) s.add(String(e.rule).trim());
-    return s;
+  const queuedIpasLookup = useMemo(() => {
+    const rules = new Set();
+    const kblis = new Set();
+    const recordEntry = (row) => {
+      if (!row) return;
+      if (row.rule) rules.add(String(row.rule).trim());
+      const combined = `${row.rule || ""} ${row.deskripsi || ""}`;
+      for (const m of combined.matchAll(/\bKBLI\s+(\d{5})\b/gi)) {
+        kblis.add(m[1]);
+      }
+    };
+    for (const d of ipasDrafts) recordEntry(d);
+    for (const e of ipasExisting) if (e?.satker === "3206") recordEntry(e);
+    return { rules, kblis };
   }, [ipasDrafts, ipasExisting]);
+
+  const isNtbQueued = useMemo(
+    () => (it) =>
+      queuedIpasLookup.rules.has(String(it?.ipas_rule || "").trim()) ||
+      (Boolean(it?.kbli) && queuedIpasLookup.kblis.has(String(it.kbli).trim())),
+    [queuedIpasLookup]
+  );
 
   const ntbCategoryOptions = useMemo(() => {
     const map = new Map();
@@ -335,8 +418,8 @@ export default function NtbEkstrimPage() {
       if (onlyMinus && it.ntb >= 0) return false;
       if (ntbKatFilter && it.kategori !== ntbKatFilter) return false;
       if (ntbKbliFilter && it.kbli !== ntbKbliFilter) return false;
-      if (ntbFlagFilter === "IPAS_QUEUED" && !queuedIpasRules.has(String(it.ipas_rule || "").trim())) return false;
-      if (ntbFlagFilter === "IPAS_NOT_QUEUED" && queuedIpasRules.has(String(it.ipas_rule || "").trim())) return false;
+      if (ntbFlagFilter === "IPAS_QUEUED" && !isNtbQueued(it)) return false;
+      if (ntbFlagFilter === "IPAS_NOT_QUEUED" && isNtbQueued(it)) return false;
       if (
         ntbFlagFilter &&
         ntbFlagFilter !== "IPAS_QUEUED" &&
@@ -348,7 +431,7 @@ export default function NtbEkstrimPage() {
       if (ql && !`${it.kbli} ${it.kategori} ${it.judul}`.toLowerCase().includes(ql)) return false;
       return true;
     });
-  }, [allNtbItems, ntbQ, ntbKatFilter, ntbKbliFilter, ntbFlagFilter, onlyMinus, queuedIpasRules]);
+  }, [allNtbItems, ntbQ, ntbKatFilter, ntbKbliFilter, ntbFlagFilter, onlyMinus, isNtbQueued]);
 
   const ntbTotalPages = Math.max(1, Math.ceil(ntbItems.length / Math.max(1, ntbPageSize)));
   const safeNtbPage = Math.min(ntbPage, ntbTotalPages);
@@ -357,9 +440,9 @@ export default function NtbEkstrimPage() {
   const ntbPageSelectableKeys = useMemo(
     () =>
       pagedNtbItems
-        .filter((it) => !queuedIpasRules.has(String(it.ipas_rule || "").trim()))
+        .filter((it) => !isNtbQueued(it))
         .map((it) => it.row_key || it.kbli),
-    [pagedNtbItems, queuedIpasRules]
+    [pagedNtbItems, isNtbQueued]
   );
   const allNtbOnPageSelected =
     ntbPageSelectableKeys.length > 0 && ntbPageSelectableKeys.every((k) => selectedNtbKeys.has(k));
@@ -385,6 +468,23 @@ export default function NtbEkstrimPage() {
     });
   };
 
+  const currentActor = String(summary?.actor_name || "").trim().toLowerCase();
+
+  const eksTabCounts = useMemo(() => {
+    const counts = { "": allEksItems.length, PENDING: 0, MY_DRAFT: 0, TEAM_DONE: 0, MANUAL_UB: 0 };
+    for (const r of allEksItems) {
+      const isUb = String(r.ub_umkm || "UMKM").toUpperCase() === "UB";
+      const isDone = Boolean(r.in_konfirmasi_drafts || r.already_in_konfirmasi_excel);
+      const owners = (r.draft_owners || []).map((o) => String(o || "").trim().toLowerCase());
+      const isMine = Boolean(r.in_konfirmasi_drafts && currentActor && owners.includes(currentActor));
+      if (isDone) counts.TEAM_DONE += 1;
+      else counts.PENDING += 1;
+      if (isMine) counts.MY_DRAFT += 1;
+      if (isUb) counts.MANUAL_UB += 1;
+    }
+    return counts;
+  }, [allEksItems, currentActor]);
+
   const eksKbliOptions = useMemo(() => {
     const counts = new Map();
     for (const r of allEksItems) {
@@ -399,16 +499,48 @@ export default function NtbEkstrimPage() {
   const eksItems = useMemo(() => {
     const ql = eksQ.trim().toLowerCase();
     return allEksItems.filter((r) => {
+      const isUb = String(r.ub_umkm || "UMKM").toUpperCase() === "UB";
+      const changed = isUb ? [] : getChangedSuggestionVars(r, r.suggestion);
+      const isDone = Boolean(r.in_konfirmasi_drafts || r.already_in_konfirmasi_excel);
+      const owners = (r.draft_owners || []).map((o) => String(o || "").trim().toLowerCase());
+      const isMine = Boolean(r.in_konfirmasi_drafts && currentActor && owners.includes(currentActor));
+
+      if (eksStatusTab === "PENDING" && isDone) return false;
+      if (eksStatusTab === "MY_DRAFT" && !isMine) return false;
+      if (eksStatusTab === "TEAM_DONE" && !isDone) return false;
+      if (eksStatusTab === "MANUAL_UB" && !isUb) return false;
+
       if (eksKatFilter && r.kategori !== eksKatFilter) return false;
       if (eksKbliFilter && r.kbli_akhir !== eksKbliFilter) return false;
+      if (eksUbFilter && String(r.ub_umkm || "UMKM").toUpperCase() !== eksUbFilter) return false;
       if (eksSourceFilter === "ipas" && !r.from_ipas) return false;
       if (eksSourceFilter === "ekstrim" && r.from_ipas) return false;
-      if (ql && !`${r.nama_usaha} ${r.assignment_id} ${r.kbli_akhir} ${r.kategori}`.toLowerCase().includes(ql)) {
+      if (eksAnomalyFilter === "HAS_CHANGES" && changed.length === 0) return false;
+      if (eksAnomalyFilter === "NO_ISSUES" && (isUb || (r.audit?.issues || []).length > 0)) return false;
+      if (
+        eksAnomalyFilter &&
+        eksAnomalyFilter !== "HAS_CHANGES" &&
+        eksAnomalyFilter !== "NO_ISSUES"
+      ) {
+        const issueKeys = (r.audit?.issues || []).map((iss) => summarizeIssueBadge(iss).key);
+        if (!issueKeys.includes(eksAnomalyFilter)) return false;
+      }
+      if (ql && !`${r.nama_usaha} ${r.assignment_id} ${r.kbli_akhir} ${r.kategori} ${r.ub_umkm}`.toLowerCase().includes(ql)) {
         return false;
       }
       return true;
     });
-  }, [allEksItems, eksQ, eksKatFilter, eksKbliFilter, eksSourceFilter]);
+  }, [
+    allEksItems,
+    currentActor,
+    eksStatusTab,
+    eksQ,
+    eksKatFilter,
+    eksKbliFilter,
+    eksUbFilter,
+    eksAnomalyFilter,
+    eksSourceFilter,
+  ]);
 
   const eksTotalPages = Math.max(1, Math.ceil(eksItems.length / Math.max(1, eksPageSize)));
   const safeEksPage = Math.min(eksPage, eksTotalPages);
@@ -431,9 +563,9 @@ export default function NtbEkstrimPage() {
     };
     return {
       ...enriched,
-      audit: auditEkstrimMetrics ? auditEkstrimMetrics(enriched) : null,
+      audit: auditEkstrimMetrics ? auditEkstrimMetrics(enriched, forceFullAudit ? { forceFull: true } : undefined) : null,
     };
-  }, [form, auditEkstrimMetrics]);
+  }, [form, auditEkstrimMetrics, forceFullAudit]);
 
   const autoModifiedRows = useMemo(() => {
     if (!activeRec || !form) return [];
@@ -457,9 +589,21 @@ export default function NtbEkstrimPage() {
     };
   };
 
-  const handleRequestIpas = async (it) => {
+  const handleRequestIpas = (it) => {
+    setIpasModalTarget(it);
+  };
+
+  const handleSubmitSingleIpasModal = async ({ deskripsi, variabel, rule }) => {
+    const it = ipasModalTarget;
+    if (!it) return;
     try {
-      await addIpasDraft(buildIpasPayloadFromNtb(it));
+      await addIpasDraft({
+        nama: summary?.actor_name || "Tim 3206",
+        satker: "3206",
+        deskripsi,
+        variabel,
+        rule,
+      });
       const key = it.row_key || it.kbli;
       setSelectedNtbKeys((prev) => {
         if (!prev.has(key)) return prev;
@@ -467,17 +611,25 @@ export default function NtbEkstrimPage() {
         next.delete(key);
         return next;
       });
-      toast.success(`Permintaan daftar ${it.n_usaha} usaha KBLI ${it.kbli || "Kosong"} masuk ke menu Permintaan Data (IPAS).`);
+      setIpasModalTarget(null);
+      toast.success(
+        `Permintaan daftar ${it.n_usaha} usaha KBLI ${it.kbli || "Kosong"} masuk ke menu Permintaan Data (IPAS).`
+      );
     } catch (err) {
       toast.error(err.message);
+      throw err;
     }
   };
 
   const handleRequestSelectedIpas = async () => {
     const targets = allNtbItems.filter(
-      (it) => selectedNtbKeys.has(it.row_key || it.kbli) && !queuedIpasRules.has(String(it.ipas_rule || "").trim())
+      (it) => selectedNtbKeys.has(it.row_key || it.kbli) && !isNtbQueued(it)
     );
     if (targets.length === 0) return;
+    if (targets.length === 1) {
+      setIpasModalTarget(targets[0]);
+      return;
+    }
     setNtbBatchBusy(true);
     try {
       const res = await addIpasDraftsBatch(targets.map(buildIpasPayloadFromNtb));
@@ -491,11 +643,16 @@ export default function NtbEkstrimPage() {
   };
 
   const openDetailFromBusiness = (rec) => {
-    const autoSug = rec.suggestion || runEkstrimSimulation(rec);
+    const isUb = String(rec.ub_umkm || "UMKM").toUpperCase() === "UB";
+    const autoSug = isUb ? null : rec.suggestion || runEkstrimSimulation(rec);
     setActiveRec(rec);
+    setForceFullAudit(false);
     setRemarkCode("#DC_04");
-    setAlasan(autoSug?.notes?.[0] || "Penyesuaian kewajaran data usaha");
-    setForm(buildFormFromRecord(rec, autoSug));
+    setAlasan(
+      autoSug?.notes?.[0] ||
+        (isUb ? "Penyesuaian data usaha skala besar (UB)" : "Penyesuaian kewajaran data usaha")
+    );
+    setForm(buildFormFromRecord(rec, autoSug || rec));
   };
 
   const applyFormSnapshot = (nextForm) => {
@@ -615,53 +772,81 @@ export default function NtbEkstrimPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">Nilai Minus &amp; Data Ekstrim</h1>
-          <p className="mt-0.5 text-sm text-slate-500">
-            Tahap 1: Cari KBLI NTB minus untuk dimintakan daftar usahanya (IPAS) → Tahap 2: Beri saran perbaikan per usaha.
-          </p>
-        </div>
-
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-xs">
-          <button
-            type="button"
-            onClick={() => setSubTab("ntb")}
-            className={`rounded-lg px-3.5 py-1.5 font-medium transition ${
-              subTab === "ntb" ? "bg-orange-600 text-white" : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            1. Rekap KBLI NTB Minus ({summary?.ntb?.ntb_minus_count || 0})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab("ekstrim")}
-            className={`rounded-lg px-3.5 py-1.5 font-medium transition ${
-              subTab === "ekstrim" ? "bg-orange-600 text-white" : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            2. Per Usaha: Ekstrim &amp; IPAS ({allEksItems.length})
-          </button>
-        </div>
+      <div>
+        <h1 className="text-xl font-bold text-slate-900">Nilai Minus &amp; Data Ekstrim</h1>
+        <p className="mt-0.5 text-sm text-slate-500">
+          Alur pemeriksaan dua tahap: cari KBLI bermasalah di Tahap 1, lalu periksa rincian per usaha di Tahap 2.
+        </p>
       </div>
 
-      {/* Panduan 1 baris ringkas sesuai tab aktif */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-200/80 bg-orange-50/50 px-4 py-2.5 text-xs text-slate-700">
-        {subTab === "ntb" ? (
-          <span>
-            <b>Rekap KBLI:</b> Angka merupakan penjumlahan banyak usaha. Klik <b>Minta Daftar (IPAS)</b> untuk meminta rincian usaha ke Tim IT Provinsi.
-          </span>
-        ) : (
-          <span>
-            <b>Per Usaha:</b> Periksa angka ekstrim atau file balasan IPAS yang diunggah ke database tim, lalu masukkan usulan ke Draft Konfirmasi.
-          </span>
-        )}
+      {/* Switcher Tab 1 & Tab 2 yang Jelas Fungsi & Perannya */}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <button
           type="button"
-          onClick={() => setSubTab(subTab === "ntb" ? "ekstrim" : "ntb")}
-          className="inline-flex shrink-0 items-center gap-1 font-semibold text-orange-700 hover:underline"
+          onClick={() => setSubTab("ntb")}
+          className={`group flex flex-col justify-between rounded-2xl border p-4 text-left transition ${
+            subTab === "ntb"
+              ? "border-orange-500 bg-orange-50/75 shadow-sm ring-1 ring-orange-500/25"
+              : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/80"
+          }`}
         >
-          {subTab === "ntb" ? "Buka Tab Per Usaha" : "Kembali ke Rekap KBLI"} <ArrowRight className="h-3.5 w-3.5" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span
+                className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                  subTab === "ntb" ? "bg-orange-600 text-white" : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                Tahap 1
+              </span>
+              <span className="text-sm font-bold text-slate-900">Rekap KBLI NTB Minus</span>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                subTab === "ntb" ? "bg-orange-100 text-orange-800" : "bg-slate-100 text-slate-600"
+              }`}
+            >
+              {fmtRp(summary?.ntb?.ntb_minus_count || 0)} KBLI minus
+            </span>
+          </div>
+          <p className="mt-2 text-xs leading-relaxed text-slate-600">
+            Menampilkan penjumlahan per KBLI untuk mencari sektor dengan NTB minus/janggal, lalu klik{" "}
+            <b className="text-slate-800">Minta Daftar (IPAS)</b> ke Tim IT Provinsi.
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab("ekstrim")}
+          className={`group flex flex-col justify-between rounded-2xl border p-4 text-left transition ${
+            subTab === "ekstrim"
+              ? "border-orange-500 bg-orange-50/75 shadow-sm ring-1 ring-orange-500/25"
+              : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/80"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span
+                className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                  subTab === "ekstrim" ? "bg-orange-600 text-white" : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                Tahap 2
+              </span>
+              <span className="text-sm font-bold text-slate-900">Cek Per Usaha (Ekstrim &amp; IPAS)</span>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                subTab === "ekstrim" ? "bg-orange-100 text-orange-800" : "bg-slate-100 text-slate-600"
+              }`}
+            >
+              {fmtRp(allEksItems.length)} usaha
+            </span>
+          </div>
+          <p className="mt-2 text-xs leading-relaxed text-slate-600">
+            Menampilkan rincian per usaha dari Data Ekstrim dan file balasan IPAS untuk diperiksa angka &amp; rasionya lalu dikirim ke{" "}
+            <b className="text-slate-800">Draft Konfirmasi Data</b>.
+          </p>
         </button>
       </div>
 
@@ -728,7 +913,7 @@ export default function NtbEkstrimPage() {
               <option value="">Semua Penyebab</option>
               <option value="NTB_MINUS">NTB Minus</option>
               <option value="BIAYA_ANTARA_GT_TOTAL_PENG">Rincian &gt; Total Biaya</option>
-              <option value="KEMBAR_PROD_BELI">Biaya Produksi &amp; Beli Kembar</option>
+              <option value="KEMBAR_PROD_BELI">Biaya Produksi &amp; Beli Sama</option>
               <option value="NON_G_ADA_PEMBELIAN">Non-G Ada Biaya Beli</option>
               <option value="ASET_NOL">Aset 0 (Ada Pendapatan)</option>
               <option value="RASIO_NTB_LUAR_RENTANG">Margin Tidak Biasa</option>
@@ -851,7 +1036,7 @@ export default function NtbEkstrimPage() {
                     </tr>
                   ) : (
                     pagedNtbItems.map((it) => {
-                      const alreadyIpas = queuedIpasRules.has(String(it.ipas_rule || "").trim());
+                      const alreadyIpas = isNtbQueued(it);
                       const rowKey = it.row_key || it.kbli || it.judul;
                       const checked = !alreadyIpas && selectedNtbKeys.has(rowKey);
                       const { origNtbRatio, refRange, ratioInRef, hasSqlAggregateGap } =
@@ -892,8 +1077,11 @@ export default function NtbEkstrimPage() {
                                 NTB/Output: {fmtPct(origNtbRatio)}
                               </span>
                               {refRange && (
-                                <span className="ml-1 text-slate-400">
-                                  (Acuan {it.kategori}:{" "}
+                                <span
+                                  className="ml-1 text-slate-400"
+                                  title={`Acuan kewajaran NTB/Output per usaha pada sektor kategori ${it.kategori}`}
+                                >
+                                  (Acuan sektor {it.kategori}:{" "}
                                   {refRange.min === refRange.max
                                     ? fmtPct(refRange.min)
                                     : `${fmtPct(refRange.min)}–${fmtPct(refRange.max)}`}
@@ -922,7 +1110,7 @@ export default function NtbEkstrimPage() {
                             </div>
                             {hasSqlAggregateGap && (
                               <div className="mt-1 text-[11px] text-slate-500">
-                                Rincian komponen: {fmtCompactRp(it.suggestion.audit.ntb_fasih)} (selisih agregat SQL / pos kembar).
+                                Rincian komponen: {fmtCompactRp(it.suggestion.audit.ntb_fasih)} (selisih agregat SQL / pencatatan ganda).
                               </div>
                             )}
                             {it.n_usaha > 0 && (
@@ -979,58 +1167,118 @@ export default function NtbEkstrimPage() {
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-slate-600">
-                Unggah file Excel balasan dari folder <b>Cek IPAS</b> — langsung tersimpan di database tim:
-              </span>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
-                <Upload className="h-3.5 w-3.5" /> Upload File Hasil IPAS (.xlsx)
-                <input
-                  type="file"
-                  accept=".xlsx"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) appendMicrodataFile(f);
-                    e.target.value = "";
-                  }}
-                />
-              </label>
-            </div>
+          {(() => {
+            const sortedIpasFiles = [...ipasResultFiles].sort(
+              (a, b) => new Date(b.uploaded_at || 0).getTime() - new Date(a.uploaded_at || 0).getTime()
+            );
+            const latestIpasFile = sortedIpasFiles[0] || null;
+            return (
+              <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-slate-700">
+                      Unggah file Excel balasan dari folder <b>Cek IPAS</b> — langsung tersimpan di database tim.
+                    </div>
+                    {latestIpasFile ? (
+                      <div className="mt-1 text-[11px] text-slate-500">
+                        Upload terakhir:{" "}
+                        <b className="text-slate-700">{fmtWib(latestIpasFile.uploaded_at)}</b>{" "}
+                        <span>({fmtRelativeAge(latestIpasFile.uploaded_at)})</span> · File:{" "}
+                        <span className="font-mono font-medium text-slate-700">{latestIpasFile.file_name}</span> · Oleh{" "}
+                        <b className="capitalize text-slate-700">{latestIpasFile.uploaded_by_name}</b>
+                      </div>
+                    ) : (
+                      <div className="mt-1 text-[11px] text-slate-400">
+                        Belum pernah ada file hasil IPAS yang diunggah.
+                      </div>
+                    )}
+                  </div>
+                  <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
+                    <Upload className="h-3.5 w-3.5" /> Upload File Hasil IPAS (.xlsx)
+                    <input
+                      type="file"
+                      accept=".xlsx"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) appendMicrodataFile(f);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                </div>
 
-            {ipasResultFiles.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
-                <span className="font-semibold text-slate-700">Tersimpan di Database ({ipasResultFiles.length} file):</span>
-                {ipasResultFiles.map((f) => {
-                  const lockedFile = isOwnedByOtherActor(f.uploaded_by_name, summary?.actor_name);
-                  return (
-                    <span
-                      key={f.id}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-[11px] text-indigo-900"
-                      title={`Diunggah ${fmtWib(f.uploaded_at)} oleh ${f.uploaded_by_name}`}
-                    >
-                      <span className="font-medium">{f.file_name}</span>
-                      <span className="text-indigo-700">({f.row_count} usaha · {f.uploaded_by_name})</span>
-                      {lockedFile ? (
-                        <Lock className="h-3 w-3 text-indigo-400" title="File milik akun lain (terkunci)" />
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => deleteIpasResultFile(f.id)}
-                          title={`Hapus ${f.file_name} dari database`}
-                          className="rounded p-0.5 text-indigo-500 hover:bg-indigo-100 hover:text-rose-600"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      )}
+                {sortedIpasFiles.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5">
+                    <span className="font-semibold text-slate-700">
+                      Tersimpan di Database ({sortedIpasFiles.length} file):
                     </span>
-                  );
-                })}
+                    {sortedIpasFiles.map((f) => {
+                      const lockedFile = isOwnedByOtherActor(f.uploaded_by_name, summary?.actor_name);
+                      return (
+                        <span
+                          key={f.id}
+                          className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-[11px] text-indigo-900"
+                          title={`Diunggah ${fmtWib(f.uploaded_at)} oleh ${f.uploaded_by_name}`}
+                        >
+                          <span className="font-medium">{f.file_name}</span>
+                          <span className="text-indigo-700">
+                            ({f.row_count} usaha · {fmtWib(f.uploaded_at)} · Oleh{" "}
+                            <span className="capitalize">{f.uploaded_by_name}</span>)
+                          </span>
+                          {lockedFile ? (
+                            <Lock className="h-3 w-3 text-indigo-400" title="File milik akun lain" />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => deleteIpasResultFile(f.id)}
+                              title={`Hapus ${f.file_name} dari database`}
+                              className="rounded p-0.5 text-indigo-500 hover:bg-indigo-100 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            )}
+            );
+          })()}
+
+          {/* Status Tabs Tab 2 */}
+          <div className="flex flex-wrap items-center gap-2">
+            {EKS_STATUS_TABS.map((t) => {
+              const active = eksStatusTab === t.key;
+              return (
+                <button
+                  key={t.key || "ALL"}
+                  type="button"
+                  onClick={() => {
+                    setEksStatusTab(t.key);
+                    setEksPage(1);
+                  }}
+                  className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                    active
+                      ? t.activeCls
+                      : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  <span>{t.label}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+                      active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    {fmtRp(eksTabCounts[t.key] || 0)}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
+          {/* Filter Card Tab 2 */}
           <div className="grid grid-cols-1 gap-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 md:grid-cols-12">
             <div className="relative md:col-span-4">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
@@ -1041,10 +1289,41 @@ export default function NtbEkstrimPage() {
                   setEksQ(e.target.value);
                   setEksPage(1);
                 }}
-                placeholder="Cari nama usaha, ID Assignment, atau kode KBLI..."
+                placeholder="Cari nama usaha, ID Assignment, atau KBLI..."
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs outline-none focus:border-orange-500 focus:bg-white"
               />
             </div>
+
+            <select
+              value={eksUbFilter}
+              onChange={(e) => {
+                setEksUbFilter(e.target.value);
+                setEksPage(1);
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-2"
+            >
+              <option value="">Skala (UMKM/UB)</option>
+              <option value="UMKM">UMKM</option>
+              <option value="UB">UB</option>
+            </select>
+
+            <select
+              value={eksAnomalyFilter}
+              onChange={(e) => {
+                setEksAnomalyFilter(e.target.value);
+                setEksPage(1);
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-2"
+            >
+              <option value="">Semua Anomali</option>
+              <option value="HAS_CHANGES">Ada Saran Perubahan</option>
+              <option value="NO_ISSUES">Sesuai Acuan</option>
+              {SHORT_ISSUE_RULES.map((rule) => (
+                <option key={rule.key} value={rule.key}>
+                  {rule.label}
+                </option>
+              ))}
+            </select>
 
             <select
               value={eksKatFilter}
@@ -1053,28 +1332,12 @@ export default function NtbEkstrimPage() {
                 setEksKbliFilter("");
                 setEksPage(1);
               }}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-3"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-2"
             >
-              <option value="">Semua Kategori</option>
+              <option value="">Kategori (A–V)</option>
               {"ABCDEFGHIJKLMNOPQRSTUV".split("").map((c) => (
                 <option key={c} value={c}>
                   Kategori {c}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={eksKbliFilter}
-              onChange={(e) => {
-                setEksKbliFilter(e.target.value);
-                setEksPage(1);
-              }}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-2"
-            >
-              <option value="">Semua Kode KBLI</option>
-              {eksKbliOptions.map((opt) => (
-                <option key={opt.kode} value={opt.kode}>
-                  KBLI {opt.kode} ({opt.count})
                 </option>
               ))}
             </select>
@@ -1085,366 +1348,298 @@ export default function NtbEkstrimPage() {
                 setEksSourceFilter(e.target.value);
                 setEksPage(1);
               }}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-3"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none md:col-span-2"
             >
               <option value="">Semua Sumber ({allEksItems.length})</option>
-              <option value="ekstrim">Dari Data Ekstrim</option>
-              <option value="ipas">Dari File Balasan IPAS</option>
+              <option value="ekstrim">Data Ekstrim</option>
+              <option value="ipas">File Balasan IPAS</option>
             </select>
-          </div>
 
-          <div className="grid grid-cols-1 gap-4">
-            {allEksItems.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-white py-10 text-center text-xs text-slate-400">
-                <div>Belum ada Data Ekstrim atau hasil tarikan IPAS yang dimuat.</div>
-                <label className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
-                  <Upload className="h-3.5 w-3.5" /> Upload Data Ekstrim (.xlsx)
-                  <input
-                    type="file"
-                    accept=".xlsx"
-                    className="hidden"
+            {(eksKbliOptions.length > 0 || eksKbliFilter) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 md:col-span-12">
+                <div className="flex items-center gap-2">
+                  <select
+                    value={eksKbliFilter}
                     onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = "";
-                      if (f) loadSingleSlotFile("ekstrim", f);
+                      setEksKbliFilter(e.target.value);
+                      setEksPage(1);
                     }}
-                  />
-                </label>
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+                  >
+                    <option value="">Filter Kode KBLI (Semua)</option>
+                    {eksKbliOptions.map((opt) => (
+                      <option key={opt.kode} value={opt.kode}>
+                        KBLI {opt.kode} ({opt.count})
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[11px] text-slate-400">
+                    Menampilkan <b className="text-slate-700">{fmtRp(eksItems.length)}</b> usaha
+                  </span>
+                </div>
+                {(eksQ || eksKatFilter || eksKbliFilter || eksUbFilter || eksAnomalyFilter || eksSourceFilter || eksStatusTab) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEksStatusTab("");
+                      setEksQ("");
+                      setEksKatFilter("");
+                      setEksKbliFilter("");
+                      setEksUbFilter("");
+                      setEksAnomalyFilter("");
+                      setEksSourceFilter("");
+                      setEksPage(1);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    <X className="h-3 w-3" /> Reset Filter
+                  </button>
+                )}
               </div>
-            ) : eksItems.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-white py-8 text-center text-xs text-slate-400">
-                Tidak ada usaha yang cocok dengan filter di atas.
-              </div>
-            ) : (
-              pagedEksItems.map((rec) => {
-                const sug = rec.suggestion || runEkstrimSimulation(rec);
-                const sugAudit = sug?.audit;
-                const sugStatuses = evaluateRatioStatuses(sugAudit, sug?.biaya_upah_tahun);
-                const sugChangedVars = getChangedSuggestionVars(rec, sug);
-                return (
-                  <div key={rec.row_key} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-base font-bold text-slate-900">{rec.nama_usaha}</h2>
-                          <Badge tone="slate">
-                            {rec.kategori} {rec.kbli_akhir} · {rec.ub_umkm}
-                          </Badge>
-                          {rec.from_ipas && <Badge tone="indigo">Dari File IPAS</Badge>}
-                          {rec.already_in_konfirmasi_excel && (
-                            <Badge tone="emerald">
-                              <CheckCircle2 className="h-3 w-3" /> Sudah di File Konfirmasi
-                            </Badge>
-                          )}
-                          {rec.in_konfirmasi_drafts && <Badge tone="blue">Sudah Masuk Draft Konfirmasi</Badge>}
-                          {rec.locked_by_name && (
-                            <Badge tone="amber">
-                              <Lock className="h-3 w-3" /> Dikerjakan oleh {rec.locked_by_name}
-                            </Badge>
-                          )}
-                        </div>
-                        <p className="mt-1 text-xs text-slate-500">
-                          ID: <span className="font-mono">{rec.assignment_id || "-"}</span> · Sheet Tujuan:{" "}
-                          {rec.suggested_pjk_sheet} · Pekerja: {fmtRp(rec.total_tk_jk)} orang
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {!rec.locked_by_name &&
-                          (sugChangedVars.length > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => handleDirectAccept(rec)}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700"
-                            >
-                              <Check className="h-3.5 w-3.5" /> Terima Saran
-                            </button>
-                          ) : sugStatuses?.allStrictOk ? (
-                            <Badge tone="emerald">
-                              <CheckCircle2 className="h-3 w-3" /> Sesuai Acuan (0 Perubahan)
-                            </Badge>
-                          ) : (
-                            <Badge tone="amber">
-                              Dipertahankan · {rec.ub_umkm === "UB" ? "UB/Besar" : "Khusus"} (0 Perubahan)
-                            </Badge>
-                          ))}
-                        <button
-                          type="button"
-                          onClick={() => openDetailFromBusiness(rec)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                        >
-                          {rec.locked_by_name ? (
-                            <>
-                              <Eye className="h-3.5 w-3.5" /> Lihat Detail
-                            </>
-                          ) : (
-                            <>
-                              <Edit3 className="h-3.5 w-3.5" /> Detail / Ubah Angka
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3.5 text-xs sm:grid-cols-4">
-                      <div>
-                        <div className="text-slate-400">Pendapatan Awal</div>
-                        <div className="mt-0.5 font-mono font-semibold text-slate-800">
-                          Rp {fmtRp(rec.total_pendapatan_tahun)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-slate-400">Pengeluaran Awal</div>
-                        <div className="mt-0.5 font-mono font-semibold text-slate-800">
-                          Rp {fmtRp(rec.total_pengeluaran_tahun)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-slate-400">Total Aset Awal</div>
-                        <div className="mt-0.5 font-mono font-semibold text-slate-800">
-                          Rp {fmtRp(rec.total_aset_tahun)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-slate-400">NTB Awal</div>
-                        <div className="mt-0.5 font-mono font-semibold text-slate-800">
-                          Rp {fmtRp(rec.audit?.ntb_fasih)}
-                        </div>
-                      </div>
-                    </div>
-
-                    {rec.audit?.issues?.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {rec.audit.issues.map((iss, idx) => (
-                          <Badge key={idx} tone="amber">
-                            {iss}
-                          </Badge>
-                        ))}
-                      </div>
-                    )}
-
-                    {(() => {
-                      const previewRows = [
-                        {
-                          label: "Tenaga Kerja (Total)",
-                          before: Number(rec.total_tk_jk || 0),
-                          after: Number(sug.total_tk_jk ?? rec.total_tk_jk ?? 0),
-                          unit: "orang",
-                          extreme: rec.total_tk_jk >= 10000 || (String(rec.skala_usaha || "").toLowerCase() === "mikro" && rec.total_tk_jk >= 100),
-                        },
-                        {
-                          label: "Pendapatan Utama",
-                          before: Number(rec.pendapatan_utama_tahun || 0),
-                          after: Number(sug.pendapatan_utama_tahun || 0),
-                          unit: "Rp",
-                        },
-                        ...(Number(rec.pendapatan_lain_tahun || 0) > 0 || Number(sug.pendapatan_lain_tahun || 0) > 0
-                          ? [
-                              {
-                                label: "Pendapatan Lainnya",
-                                before: Number(rec.pendapatan_lain_tahun || 0),
-                                after: Number(sug.pendapatan_lain_tahun || 0),
-                                unit: "Rp",
-                              },
-                            ]
-                          : []),
-                        ...(rec.kategori === "G" ||
-                        Number(rec.biaya_pembelian_tahun || 0) > 0 ||
-                        Number(sug.biaya_pembelian_tahun || 0) > 0
-                          ? [
-                              {
-                                label: "Biaya Pembelian Barang",
-                                before: Number(rec.biaya_pembelian_tahun || 0),
-                                after: Number(sug.biaya_pembelian_tahun || 0),
-                                unit: "Rp",
-                              },
-                            ]
-                          : []),
-                        {
-                          label: "Biaya Produksi",
-                          before: Number(rec.biaya_produksi_tahun || 0),
-                          after: Number(sug.biaya_produksi_tahun || 0),
-                          unit: "Rp",
-                        },
-                        {
-                          label: "Biaya Operasional",
-                          before: Number(rec.biaya_operasional_tahun || 0),
-                          after: Number(sug.biaya_operasional_tahun || 0),
-                          unit: "Rp",
-                        },
-                        ...(Number(rec.biaya_non_operasional_tahun || 0) > 0 ||
-                        Number(sug.biaya_non_operasional_tahun || 0) > 0
-                          ? [
-                              {
-                                label: "Biaya Non-Operasional",
-                                before: Number(rec.biaya_non_operasional_tahun || 0),
-                                after: Number(sug.biaya_non_operasional_tahun || 0),
-                                unit: "Rp",
-                              },
-                            ]
-                          : []),
-                        {
-                          label: "Upah & Gaji Pekerja",
-                          before: Number(rec.biaya_upah_tahun || 0),
-                          after: Number(sug.biaya_upah_tahun || 0),
-                          unit: "Rp",
-                        },
-                        {
-                          label: "Total Pengeluaran",
-                          before: Number(rec.total_pengeluaran_tahun || 0),
-                          after: Number(sug.total_pengeluaran_tahun || 0),
-                          unit: "Rp",
-                          isSummary: true,
-                        },
-                        {
-                          label: "Total Nilai Aset",
-                          before: Number(rec.total_aset_tahun || 0),
-                          after: Number(sug.total_aset_tahun || 0),
-                          unit: "Rp",
-                        },
-                        {
-                          label: "Perkiraan NTB",
-                          before: Number(rec.audit?.ntb_fasih || 0),
-                          after: Number(sugAudit?.ntb_fasih || 0),
-                          unit: "Rp",
-                          isSummary: true,
-                        },
-                      ];
-
-                      return (
-                        <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/35 p-4 text-xs">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-bold text-emerald-800">
-                              {sugChangedVars.length > 0
-                                ? "Perbandingan Rincian: Data Awal → Saran Perbaikan"
-                                : "Ringkasan Evaluasi Rincian (Data Dipertahankan)"}
-                            </span>
-                            {sugStatuses && (
-                              <div className="flex flex-wrap gap-1.5">
-                                {sugAudit?.is_mbg ? (
-                                  <Badge tone={sugStatuses.mbgBadge.tone}>
-                                    Pendapatan/Biaya {fmtPct(sugAudit.ratio_mbg)} · {sugStatuses.mbgBadge.cardShort}
-                                  </Badge>
-                                ) : (
-                                  <>
-                                    <Badge tone={sugStatuses.ntbBadge.tone}>
-                                      NTB/Output {fmtPct(sugAudit?.ratio_ntb)} · {sugStatuses.ntbBadge.cardShort}
-                                    </Badge>
-                                    {rec.kategori === "G" && (
-                                      <Badge tone={sugStatuses.cogsBadge.tone}>
-                                        COGS {fmtPct(sugAudit?.ratio_cogs)} · {sugStatuses.cogsBadge.cardShort}
-                                      </Badge>
-                                    )}
-                                    <Badge tone={sugStatuses.asetBadge.tone}>
-                                      Output/Aset {fmtPct(sugAudit?.ratio_aset)} · {sugStatuses.asetBadge.cardShort}
-                                    </Badge>
-                                    {Number(sug.biaya_upah_tahun || 0) > 0 && (
-                                      <Badge tone={sugStatuses.upahBadge.tone}>
-                                        Upah/NTB {fmtPct(sugAudit?.ratio_upah)} · {sugStatuses.upahBadge.cardShort}
-                                      </Badge>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                            <table className="w-full text-left text-xs">
-                              <thead className="bg-slate-50 text-slate-500">
-                                <tr>
-                                  <th className="px-3 py-2 font-medium">Komponen Data</th>
-                                  <th className="px-3 py-2 text-right font-medium">Data Awal</th>
-                                  <th className="px-3 py-2 text-right font-medium">Saran Perbaikan</th>
-                                  <th className="px-3 py-2 text-center font-medium">Status</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-100">
-                                {previewRows.map((row) => {
-                                  const changed = Math.round(row.before) !== Math.round(row.after);
-                                  const fmtCell = (v) =>
-                                    row.unit === "orang" ? `${fmtRp(v)} org` : `Rp ${fmtRp(v)}`;
-                                  const scaleHint = (v) =>
-                                    row.unit === "Rp" && Math.abs(v) >= 1000000
-                                      ? ` (${fmtCompactRp(v)})`
-                                      : "";
-                                  return (
-                                    <tr
-                                      key={row.label}
-                                      className={
-                                        row.isSummary
-                                          ? "bg-slate-50/90 font-semibold"
-                                          : changed
-                                            ? "bg-orange-50/35"
-                                            : ""
-                                      }
-                                    >
-                                      <td className="px-3 py-2 text-slate-700">{row.label}</td>
-                                      <td className="px-3 py-2 text-right font-mono">
-                                        <span
-                                          className={
-                                            row.extreme || (changed && !row.isSummary)
-                                              ? "rounded bg-rose-50 px-1.5 py-0.5 text-rose-700"
-                                              : "text-slate-600"
-                                          }
-                                        >
-                                          {fmtCell(row.before)}
-                                        </span>
-                                        {scaleHint(row.before) && (
-                                          <span className="ml-1 font-sans text-[10px] text-slate-400">
-                                            {scaleHint(row.before)}
-                                          </span>
-                                        )}
-                                      </td>
-                                      <td className="px-3 py-2 text-right font-mono font-semibold text-slate-900">
-                                        <span className={changed ? "text-emerald-700" : "text-slate-700"}>
-                                          {fmtCell(row.after)}
-                                        </span>
-                                        {scaleHint(row.after) && (
-                                          <span className="ml-1 font-sans text-[10px] font-normal text-slate-400">
-                                            {scaleHint(row.after)}
-                                          </span>
-                                        )}
-                                      </td>
-                                      <td className="px-3 py-2 text-center">
-                                        {row.extreme ? (
-                                          <Badge tone="rose">Ekstrem</Badge>
-                                        ) : changed ? (
-                                          <Badge tone="amber">Diubah</Badge>
-                                        ) : (
-                                          <span className="text-[11px] text-slate-400">Tetap</span>
-                                        )}
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
-
-                          {sug.notes?.length > 0 && (
-                            <ul className="list-disc space-y-0.5 pl-4 text-slate-600">
-                              {sug.notes.map((n, idx) => (
-                                <li key={idx}>{n}</li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  </div>
-                );
-              })
             )}
           </div>
 
-          {eksItems.length > 0 && (
+          {allEksItems.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200 bg-white py-10 text-center text-xs text-slate-400">
+              <div>Belum ada Data Ekstrim atau hasil tarikan IPAS yang dimuat.</div>
+              <label className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
+                <Upload className="h-3.5 w-3.5" /> Upload Data Ekstrim (.xlsx)
+                <input
+                  type="file"
+                  accept=".xlsx"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    if (f) loadSingleSlotFile("ekstrim", f);
+                  }}
+                />
+              </label>
+            </div>
+          ) : (
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Usaha &amp; KBLI</th>
+                      <th className="px-3 py-3 font-semibold">Skala</th>
+                      <th className="px-3 py-3 font-semibold">Anomali</th>
+                      <th className="px-3 py-3 font-semibold">Ringkasan (Awal → Saran)</th>
+                      <th className="px-3 py-3 font-semibold">Status Tim</th>
+                      <th className="px-4 py-3 text-right font-semibold">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {pagedEksItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
+                          Tidak ada usaha yang cocok dengan filter di atas.
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedEksItems.map((rec) => {
+                        const ubUmkm = String(rec.ub_umkm || "UMKM").toUpperCase();
+                        const isUb = ubUmkm === "UB";
+                        const sug = isUb ? null : rec.suggestion || runEkstrimSimulation(rec);
+                        const sugAudit = sug?.audit;
+                        const sugChangedVars = sug ? getChangedSuggestionVars(rec, sug) : [];
+                        const changedLabels = summarizeChangedVarLabels(sugChangedVars);
+                        const issueBadges = (rec.audit?.issues || []).map((iss) => ({
+                          ...summarizeIssueBadge(iss),
+                          full: iss,
+                        }));
+                        const isTkExtreme =
+                          Number(rec.total_tk_jk || 0) >= 10000 ||
+                          (String(rec.skala_usaha || "").toLowerCase() === "mikro" && Number(rec.total_tk_jk || 0) >= 100);
+                        const origNtb = Number(rec.audit?.ntb_fasih || 0);
+                        const sugNtb = Number(sugAudit?.ntb_fasih || 0);
+                        const skalaText = formatSkalaLabel(rec.skala_usaha);
+
+                        return (
+                          <tr key={rec.row_key} className="hover:bg-slate-50/70">
+                            <td className="max-w-[290px] px-4 py-3.5 align-top">
+                              <div className="font-semibold leading-snug text-slate-900">{rec.nama_usaha}</div>
+                              <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500">
+                                <span className="font-mono font-semibold text-slate-700">
+                                  {rec.kategori} {rec.kbli_akhir}
+                                </span>
+                                <span>·</span>
+                                <span className={rec.from_ipas ? "font-medium text-indigo-600" : ""}>
+                                  {rec.from_ipas ? "IPAS" : "Ekstrim"}
+                                </span>
+                                <span>·</span>
+                                <span className={isTkExtreme ? "font-semibold text-rose-600" : ""}>
+                                  TK {fmtRp(rec.total_tk_jk)} org
+                                </span>
+                              </div>
+                            </td>
+
+                            <td className="px-3 py-3.5 align-top whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                                  isUb
+                                    ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+                                    : "border-slate-200 bg-slate-100 text-slate-700"
+                                }`}
+                              >
+                                <span>{ubUmkm}</span>
+                                {skalaText && (
+                                  <span className={isUb ? "font-normal text-indigo-500" : "font-normal text-slate-500"}>
+                                    · {skalaText}
+                                  </span>
+                                )}
+                              </span>
+                            </td>
+
+                            <td className="max-w-[230px] px-3 py-3.5 align-top">
+                              {issueBadges.length === 0 ? (
+                                isUb ? (
+                                  <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                                    Cek Manual
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                                    Sesuai Acuan
+                                  </span>
+                                )
+                              ) : (
+                                <div className="flex flex-wrap gap-1">
+                                  {issueBadges.map((b, idx) => (
+                                    <span
+                                      key={`${b.key}_${idx}`}
+                                      title={b.full}
+                                      className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                                        ISSUE_PILL_CLS[b.tone] || ISSUE_PILL_CLS.amber
+                                      }`}
+                                    >
+                                      {b.label}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </td>
+
+                            <td className="max-w-[240px] px-3 py-3.5 align-top">
+                              {isUb ? (
+                                <div>
+                                  <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-slate-800">
+                                    <span>{fmtCompactRp(origNtb)}</span>
+                                    <span className="font-sans text-[10px] font-normal text-slate-400">
+                                      (NTB/Out {fmtPct(rec.audit?.ratio_ntb)})
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 text-[11px] text-slate-500">
+                                    Manual (klik Detail untuk saran)
+                                  </div>
+                                </div>
+                              ) : sugChangedVars.length > 0 ? (
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-1 font-mono text-[11px]">
+                                    <span className={origNtb < 0 ? "font-semibold text-rose-600" : "text-slate-600"}>
+                                      {fmtCompactRp(origNtb)}
+                                    </span>
+                                    <ArrowRight className="h-3 w-3 shrink-0 text-slate-400" />
+                                    <span className={sugNtb < 0 ? "font-bold text-rose-600" : "font-bold text-emerald-700"}>
+                                      {fmtCompactRp(sugNtb)}
+                                    </span>
+                                    <span className="font-sans text-[10px] text-slate-400">
+                                      ({fmtPct(sugAudit?.ratio_ntb)})
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 text-[11px] font-medium text-orange-700">
+                                    {changedLabels.length} pos: {changedLabels.slice(0, 3).join(", ")}
+                                    {changedLabels.length > 3 ? ` +${changedLabels.length - 3}` : ""}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div>
+                                  <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-700">
+                                    <span>{fmtCompactRp(origNtb)}</span>
+                                    <span className="font-sans text-[10px] text-slate-400">
+                                      ({fmtPct(rec.audit?.ratio_ntb)})
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 text-[11px] text-slate-400">0 perubahan</div>
+                                </div>
+                              )}
+                            </td>
+
+                            <td className="px-3 py-3.5 align-top whitespace-nowrap">
+                              {rec.in_konfirmasi_drafts ? (() => {
+                                const ownerText = rec.locked_by_name || rec.draft_owners?.join(", ") || "";
+                                const ownerInitial = ownerText ? ownerText.trim().charAt(0).toUpperCase() : "T";
+                                return (
+                                  <div className="flex flex-col items-start gap-1.5">
+                                    <span className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
+                                      <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
+                                      Masuk Draft
+                                    </span>
+                                    {ownerText && (
+                                      <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600">
+                                        <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-slate-200 text-[9px] font-bold text-slate-700">
+                                          {ownerInitial}
+                                        </span>
+                                        <span className="font-medium capitalize text-slate-700">
+                                          Oleh {ownerText}
+                                        </span>
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })() : rec.already_in_konfirmasi_excel ? (
+                                <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                  File Konfirmasi
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                                  Belum Dicek
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="px-4 py-3.5 align-top text-right whitespace-nowrap">
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                {!isUb && !rec.locked_by_name && sugChangedVars.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDirectAccept(rec)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-orange-600 px-2.5 py-1.5 font-semibold text-white hover:bg-orange-700"
+                                  >
+                                    <Check className="h-3 w-3" /> Terima
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openDetailFromBusiness(rec)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                  {rec.locked_by_name ? (
+                                    <>
+                                      <Eye className="h-3 w-3" /> Lihat
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Edit3 className="h-3 w-3" /> Detail
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
               <TablePagination
                 totalItems={eksItems.length}
                 page={safeEksPage}
                 pageSize={eksPageSize}
-                pageSizeOptions={[10, 25, 50, 100]}
+                pageSizeOptions={[25, 50, 100, 200]}
                 onPageChange={setEksPage}
                 onPageSizeChange={setEksPageSize}
                 itemLabel="usaha"
@@ -1549,9 +1744,9 @@ export default function NtbEkstrimPage() {
 
             <div className="rounded-xl border border-slate-200 bg-white p-3.5">
               <div className="text-[11px] font-medium text-slate-400">
-                Syarat Pencarian Daftar Usaha (Dikirim ke Kolom Rule IPAS Provinsi)
+                Rekomendasi Awal Kolom Rule IPAS (Bisa Diedit saat Mengajukan)
               </div>
-              <div className="mt-1 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
+              <div className="mt-1 whitespace-pre-line rounded-lg bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-700">
                 {rekapDetail.ipas_rule}
               </div>
             </div>
@@ -1564,12 +1759,13 @@ export default function NtbEkstrimPage() {
               >
                 Tutup
               </button>
-              {!queuedIpasRules.has(String(rekapDetail.ipas_rule || "").trim()) && (
+              {!isNtbQueued(rekapDetail) && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    await handleRequestIpas(rekapDetail);
+                  onClick={() => {
+                    const target = rekapDetail;
                     setRekapDetail(null);
+                    handleRequestIpas(target);
                   }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-4 py-2 font-semibold text-white hover:bg-orange-700"
                 >
@@ -1585,9 +1781,37 @@ export default function NtbEkstrimPage() {
       <Modal
         open={Boolean(activeRec && form)}
         onClose={() => setActiveRec(null)}
-        title={`Perbaikan Data Ekstrim (Before → After) — ${activeRec?.nama_usaha || ""}`}
-        subtitle={`Kategori ${form?.kategori || "-"} · KBLI ${form?.kbli_akhir || "-"} · Bandingkan data awal dengan usulan perbaikan secara langsung.`}
+        title={`Perbaikan Data Usaha — ${activeRec?.nama_usaha || ""}`}
+        subtitle={`${activeRec?.ub_umkm || "UMKM"}${activeRec?.skala_usaha ? ` (${activeRec.skala_usaha})` : ""} · Kategori ${form?.kategori || "-"} · KBLI ${form?.kbli_akhir || "-"} · Sheet ${activeRec?.suggested_pjk_sheet || "-"}`}
         maxWidth="max-w-4xl"
+        footer={
+          activeRec && form ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-mono text-[11px] text-slate-400">
+                ID: {activeRec.assignment_id || "-"}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveRec(null)}
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {activeRec.locked_by_name ? "Tutup" : "Batal"}
+                </button>
+                {!activeRec.locked_by_name && (
+                  <button
+                    type="button"
+                    onClick={handleSaveModal}
+                    disabled={autoSendVars.length === 0}
+                    className="rounded-xl bg-orange-600 px-4 py-2 font-semibold text-white shadow-sm hover:bg-orange-700 disabled:opacity-50"
+                  >
+                    Masukkan ke Draft Konfirmasi ({autoSendVars.length})
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : null
+        }
       >
         {form && activeRec && (
           <div className="space-y-4 text-xs">
@@ -1600,6 +1824,28 @@ export default function NtbEkstrimPage() {
               </div>
             )}
 
+            {(activeRec.audit?.issues?.length > 0 || activeRec.suggestion?.notes?.length > 0) && (
+              <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
+                {activeRec.audit?.issues?.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 text-[11px] font-semibold text-amber-900">Anomali Terdeteksi:</span>
+                    {activeRec.audit.issues.map((iss, idx) => (
+                      <Badge key={idx} tone={summarizeIssueBadge(iss).tone}>
+                        {iss}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+                {activeRec.suggestion?.notes?.length > 0 && (
+                  <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-amber-900/90">
+                    {activeRec.suggestion.notes.map((n, idx) => (
+                      <li key={idx}>{n}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
               <span className="text-[11px] text-slate-600">
                 Titik ribuan (<span className="font-mono">150.000.000</span>) hanya ditampilkan di web agar mudah dibaca; saat diekspor ke Excel tetap berupa angka murni tanpa titik.
@@ -1609,8 +1855,20 @@ export default function NtbEkstrimPage() {
                   <button
                     type="button"
                     onClick={() => {
-                      const freshSug = activeRec.suggestion || runEkstrimSimulation(activeRec);
-                      applyFormSnapshot(buildFormFromRecord(activeRec, freshSug));
+                      const isUb = String(activeRec.ub_umkm || "UMKM").toUpperCase() === "UB";
+                      const freshSug = runEkstrimSimulation(activeRec, isUb ? { forceFull: true } : undefined);
+                      const nextForm = buildFormFromRecord(activeRec, freshSug);
+                      const changedCount = EKSTRIM_EDIT_ROWS.filter(
+                        (row) => Math.round(Number(activeRec[row.key] || 0)) !== Math.round(Number(nextForm[row.key] || 0))
+                      ).length;
+                      setForceFullAudit(isUb);
+                      applyFormSnapshot(nextForm);
+                      if (freshSug?.notes?.[0]) setAlasan(freshSug.notes[0]);
+                      if (changedCount > 0) {
+                        toast.success(`Saran sistem mengisi ${changedCount} pos perubahan.`);
+                      } else {
+                        toast.info("Seluruh rasio usaha ini sudah berada di rentang acuan.");
+                      }
                     }}
                     className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700"
                   >
@@ -1618,7 +1876,10 @@ export default function NtbEkstrimPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => applyFormSnapshot(buildFormFromRecord(activeRec, activeRec))}
+                    onClick={() => {
+                      setForceFullAudit(false);
+                      applyFormSnapshot(buildFormFromRecord(activeRec, activeRec));
+                    }}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-100"
                   >
                     <RotateCcw className="h-3.5 w-3.5" /> Reset ke Data Awal
@@ -1786,54 +2047,35 @@ export default function NtbEkstrimPage() {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    <select
-                      disabled={Boolean(activeRec.locked_by_name)}
-                      value={remarkCode}
-                      onChange={(e) => setRemarkCode(e.target.value)}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 outline-none disabled:bg-slate-50"
-                    >
-                      {Object.entries(summary?.constants?.remark_codes || {}).map(([code, desc]) => (
-                        <option key={code} value={code}>
-                          {code} — {desc}
-                        </option>
-                      ))}
-                    </select>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                      Deskripsi Usulan (Kolom M Konfirmasi Data)
+                    </label>
                     <input
                       type="text"
                       disabled={Boolean(activeRec.locked_by_name)}
                       value={alasan}
                       onChange={(e) => setAlasan(e.target.value)}
-                      placeholder="Catatan singkat..."
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-2 outline-none disabled:bg-slate-50 sm:col-span-2"
+                      placeholder="Catatan singkat perbaikan..."
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 outline-none disabled:bg-slate-50"
                     />
                   </div>
-
-                  {!activeRec.locked_by_name && (
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setActiveRec(null)}
-                        className="rounded-xl border border-slate-200 bg-white px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
-                      >
-                        Batal
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleSaveModal}
-                        disabled={autoSendVars.length === 0}
-                        className="rounded-xl bg-orange-600 px-4 py-2 font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
-                      >
-                        Masukkan ke Draft Konfirmasi ({autoSendVars.length})
-                      </button>
-                    </div>
-                  )}
                 </div>
               </div>
             )}
           </div>
         )}
       </Modal>
+
+      <IpasRequestModal
+        open={Boolean(ipasModalTarget)}
+        onClose={() => setIpasModalTarget(null)}
+        summary={summary}
+        mode="create"
+        ntbItem={ipasModalTarget}
+        showNtbSelector={false}
+        onSubmit={handleSubmitSingleIpasModal}
+      />
     </div>
   );
 }
