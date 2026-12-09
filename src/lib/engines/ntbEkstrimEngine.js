@@ -14,6 +14,9 @@ import {
 } from "./common.js";
 import { getMasterKbliItem } from "./kbliMaster.js";
 
+export const NTB_ENGINE_VERSION = 2;
+export const EKSTRIM_ENGINE_VERSION = 2;
+
 function roundTo50k(val) {
   const num = Math.round(Number(val || 0));
   return num <= 0 ? 0 : Math.round(num / 50000) * 50000;
@@ -113,6 +116,7 @@ export async function parseNtbWorkbook(arrayBuffer) {
 
   const items = [];
   const summary = {
+    engine_version: NTB_ENGINE_VERSION,
     total_kbli: 0,
     ntb_minus_count: 0,
     small_usaha_minus_count: 0,
@@ -1119,7 +1123,12 @@ export async function parseEkstrimWorkbook(arrayBuffer, satkerFilter = SATKER_CO
     }
   });
 
-  if (!headerRowNum) return { summary: { total_file: 0, total_3206: 0, with_issues: 0 }, records: [] };
+  if (!headerRowNum) {
+    return {
+      summary: { engine_version: EKSTRIM_ENGINE_VERSION, total_file: 0, total_3206: 0, with_issues: 0 },
+      records: [],
+    };
+  }
 
   const records = [];
   let totalFile = 0;
@@ -1188,6 +1197,7 @@ export async function parseEkstrimWorkbook(arrayBuffer, satkerFilter = SATKER_CO
 
   return {
     summary: {
+      engine_version: EKSTRIM_ENGINE_VERSION,
       total_file: totalFile,
       total_3206: records.length,
       with_issues: records.filter((r) => r.audit.issues.length > 0).length,

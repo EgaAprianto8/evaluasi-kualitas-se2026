@@ -22,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { useSession } from "@/context/SessionContext";
-import { ActorSelectModal, GuideModal, PreviewModal } from "@/components/AppModals";
+import { ActorSelectModal, GuideModal, PreviewModal, SourceConfirmModal } from "@/components/AppModals";
 import ExportWorkflowModal from "@/components/ExportWorkflowModal";
 import { fmtWib } from "@/lib/formatters";
 
@@ -306,6 +306,7 @@ export default function AppShell({ children }) {
       <PreviewModal />
       <GuideModal />
       <ExportWorkflowModal />
+      <SourceConfirmModal />
     </div>
   );
 }

@@ -1,25 +1,12 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { apiErrorResponse, requireApiActor } from "@/lib/apiUtils";
-import { parseKbliWorkbook } from "@/lib/engines/kbliEngine";
-import { parseNtbWorkbook, parseEkstrimWorkbook } from "@/lib/engines/ntbEkstrimEngine";
-import { parseKonfirmasiWorkbook } from "@/lib/engines/konfirmasiEngine";
-import { parseIpasWorkbook } from "@/lib/engines/ipasEngine";
-import { parseDashboardWorkbook } from "@/lib/engines/dashboardEngine";
+import { parseSourceWorkbookBySlot } from "@/lib/sourceParser";
 import { upsertSourceFile } from "@/lib/syncRepository";
 import { isValidSlot } from "@/lib/syncState";
 
 export const dynamic = "force-dynamic";
-
-async function parseBySlot(slot, buf, fileName) {
-  if (slot === "kbli") return parseKbliWorkbook(buf);
-  if (slot === "ntb") return parseNtbWorkbook(buf);
-  if (slot === "ekstrim") return parseEkstrimWorkbook(buf);
-  if (slot === "konfirmasi") return parseKonfirmasiWorkbook(buf);
-  if (slot === "ipas") return parseIpasWorkbook(buf);
-  if (slot === "dashboard") return parseDashboardWorkbook(buf, fileName);
-  throw new Error("Slot file tidak dikenal.");
-}
+export const maxDuration = 60;
 
 export async function POST(request) {
   try {
@@ -42,7 +29,7 @@ export async function POST(request) {
     const fileName = String(file.name || `${slot}.xlsx`);
     const fileBytes = Buffer.from(await file.arrayBuffer());
     const sha256 = crypto.createHash("sha256").update(fileBytes).digest("hex");
-    const parsed = await parseBySlot(slot, fileBytes, fileName);
+    const parsed = await parseSourceWorkbookBySlot(slot, fileBytes, fileName);
 
     const saved = await upsertSourceFile({
       slot,

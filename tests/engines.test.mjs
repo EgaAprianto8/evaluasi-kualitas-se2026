@@ -47,6 +47,17 @@ import {
   sortAndFilterTeamActors,
 } from "../src/lib/syncState.js";
 import { buildProgressMonitor } from "../src/lib/monitorStats.js";
+import { parseSourceWorkbookBySlot } from "../src/lib/sourceParser.js";
+import {
+  BACKUP_FORMAT,
+  BACKUP_TABLE_NAMES,
+  buildBackupFileName,
+  decodeBackupSourceFileBytes,
+  stripRedundantParsedJsonForUpload,
+  validateBackupSnapshot,
+  VERCEL_SAFE_UPLOAD_LIMIT_BYTES,
+} from "../src/lib/backupSnapshot.js";
+import { exportBackupSnapshotDb, restoreBackupSnapshotDb } from "../src/lib/syncRepository.js";
 import {
   buildAccountTableModel,
   formatCategoryChips,
@@ -1775,4 +1786,388 @@ test("Konfirmasi Excel export normalizes messy template rows across all 9 PJK sh
       assert.equal(ws.getCell(r, 11).fill?.fgColor?.argb, "FFEAF2FA");
     }
   }
+});
+
+test("Full backup/restore cycle (cadangkan -> ubah/hapus -> pulihkan) restores exact row counts and binary payloads across all tables", async () => {
+  const sampleBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00, 0xaa, 0xbb]);
+  const db = {
+    team_actors: [
+      { name: "ega", satker: "3206", created_at: "2026-12-01T01:00:00.000Z", last_active_at: "2026-12-09T02:00:00.000Z" },
+      { name: "diana", satker: "3206", created_at: "2026-12-01T01:00:00.000Z", last_active_at: "2026-12-09T01:00:00.000Z" },
+    ],
+    source_sync_status: [
+      {
+        slot_key: "kbli",
+        satker: "3206",
+        file_name: "3206_KBLI_Test.xlsx",
+        file_last_modified: "2026-12-08T00:00:00.000Z",
+        file_sha256: "abc123",
+        file_size_bytes: sampleBytes.length,
+        row_count: 1,
+        delta_summary: "Initial",
+        synced_by_name: "ega",
+        synced_at: "2026-12-08T01:00:00.000Z",
+      },
+    ],
+    source_files: [
+      {
+        slot_key: "kbli",
+        satker: "3206",
+        file_name: "3206_KBLI_Test.xlsx",
+        file_last_modified: "2026-12-08T00:00:00.000Z",
+        file_bytes: sampleBytes,
+        parsed_json: { summary: { total: 1 }, records: [{ row_key: "rk-1" }] },
+        synced_by_name: "ega",
+        updated_at: "2026-12-08T01:00:00.000Z",
+      },
+    ],
+    kbli_decisions: [
+      {
+        row_key: "rk-1",
+        satker: "3206",
+        assignment_id: "AID-1",
+        index1: "1001",
+        status_verifikasi: "Sudah Verifikasi",
+        kategori_final: "G",
+        kbli_final: "47111",
+        remark_code: "#DC_01",
+        alasan: "Sesuai toko kelontong",
+        sync_konfirmasi: true,
+        target_sheet: "G,H",
+        updated_by_name: "ega",
+        updated_at: "2026-12-08T02:00:00.000Z",
+      },
+      {
+        row_key: "rk-2",
+        satker: "3206",
+        assignment_id: "AID-2",
+        index1: "2001",
+        status_verifikasi: "Sudah Verifikasi",
+        kategori_final: "I",
+        kbli_final: "56101",
+        remark_code: "#DC_00",
+        alasan: "Sesuai",
+        sync_konfirmasi: false,
+        target_sheet: "",
+        updated_by_name: "diana",
+        updated_at: "2026-12-08T03:00:00.000Z",
+      },
+    ],
+    ekstrim_decisions: [
+      {
+        row_key: "ek-1",
+        satker: "3206",
+        payload: { status: "disesuaikan", nilai: 50000000 },
+        updated_by_name: "ega",
+        updated_at: "2026-12-08T04:00:00.000Z",
+      },
+    ],
+    konfirmasi_drafts: [
+      {
+        id: "kd-1",
+        satker: "3206",
+        source: "kbli",
+        source_key: "rk-1",
+        target_sheet: "G,H",
+        kab_kota: "Kabupaten Tasikmalaya",
+        kecamatan: "SINGAPARNA",
+        desa: "SINGAPARNA",
+        sls: "001",
+        sub_sls: "00",
+        id_assignment: "AID-1",
+        index_1: "1001",
+        code_identity: "AID-1|1001",
+        nama_usaha: "TOKO CONTOH",
+        ub_umkm: "UMKM",
+        variabel: "[Blok I] R9g. Kode KBLI 5 digit",
+        deskripsi: "Perbaikan KBLI: Perdagangan Eceran",
+        nilai_usulan: "47111",
+        tindak_lanjut: "Belum",
+        keterangan: "",
+        kategori: "G",
+        kbli: "47111",
+        nilai_asal: "47211",
+        updated_by_name: "ega",
+        updated_at: "2026-12-08T02:00:00.000Z",
+      },
+    ],
+    ipas_drafts: [
+      {
+        id: "ip-1",
+        satker: "3206",
+        nama: "ega",
+        deskripsi: "Cek NTB minus 47111",
+        variabel: "semua variabel",
+        rule: "Kab. Tasikmalaya (3206), KBLI 47111\n- total biaya > pendapatan",
+        created_by_name: "ega",
+        created_at: "2026-12-08T05:00:00.000Z",
+      },
+    ],
+    ipas_result_files: [
+      {
+        id: "irf-1",
+        satker: "3206",
+        file_name: "hasil_ipas_1.xlsx",
+        file_sha256: "deadbeef",
+        row_count: 1,
+        records_json: [{ row_key: "ek-1" }],
+        uploaded_by_name: "diana",
+        uploaded_at: "2026-12-08T06:00:00.000Z",
+      },
+    ],
+    kbli_decision_history: [
+      {
+        id: "hist-1",
+        satker: "3206",
+        row_key: "rk-1",
+        assignment_id: "AID-1",
+        index1: "1001",
+        nama_usaha: "TOKO CONTOH",
+        kbli_awal: "47211",
+        kategori_awal: "G",
+        kbli_final: "47111",
+        kategori_final: "G",
+        status_verifikasi: "Sudah Verifikasi",
+        alasan: "Sesuai toko kelontong",
+        changed_by_name: "ega",
+        changed_at: "2026-12-08T02:00:00.000Z",
+      },
+    ],
+    export_batches: [
+      {
+        id: "batch-1",
+        satker: "3206",
+        file_kind: "konfirmasi",
+        batch_number: 1,
+        status: "DISETOR",
+        superseded_by_batch_no: null,
+        file_name: "3206_Konfirmasi_Data_Batch_1.xlsx",
+        row_count: 1,
+        summary_json: { baru: 1, lama: 0, revisi: 0 },
+        downloaded_by_name: "ega",
+        downloaded_at: "2026-12-08T07:00:00.000Z",
+        confirmed_at: "2026-12-08T07:10:00.000Z",
+        updated_at: "2026-12-08T07:10:00.000Z",
+      },
+    ],
+    export_batch_items: [
+      {
+        id: "ebi-1",
+        batch_id: "batch-1",
+        satker: "3206",
+        file_kind: "konfirmasi",
+        item_key: "AID-1|1001",
+        actor_name: "ega",
+        marker_status: "BARU",
+        content_hash: "h123",
+        snapshot_json: { id: "kd-1" },
+      },
+    ],
+    sync_logs: [
+      {
+        id: "log-1",
+        satker: "3206",
+        action_type: "kbli",
+        summary: "Verifikasi 1 usaha",
+        actor_name: "ega",
+        created_at: "2026-12-08T02:00:00.000Z",
+      },
+    ],
+  };
+
+  // Stateful mock Postgres client executing the repository SQL queries faithfully
+  const mockClient = {
+    async query(sql, params = []) {
+      const s = sql.replace(/\s+/g, " ").trim();
+      const parseJson = (v) => (typeof v === "string" ? JSON.parse(v) : v);
+
+      if (s.startsWith("INSERT INTO sync_logs ")) {
+        const [id, satker, action_type, summary, actor_name] = params;
+        db.sync_logs.push({ id, satker, action_type, summary, actor_name, created_at: new Date().toISOString() });
+        return { rows: [], rowCount: 1 };
+      }
+      if (s.startsWith("UPDATE team_actors SET last_active_at")) {
+        return { rows: [], rowCount: 1 };
+      }
+
+      const selMatch = /^SELECT .+ FROM (\w+) WHERE satker = \$1/.exec(s);
+      if (selMatch) {
+        const tbl = selMatch[1];
+        return { rows: db[tbl].filter((r) => r.satker === params[0]).map((r) => ({ ...r })) };
+      }
+
+      const delMatch = /^DELETE FROM (\w+) WHERE satker = \$1$/.exec(s);
+      if (delMatch) {
+        const tbl = delMatch[1];
+        const before = db[tbl].length;
+        db[tbl] = db[tbl].filter((r) => r.satker !== params[0]);
+        if (tbl === "export_batches") {
+          const remaining = new Set(db.export_batches.map((b) => b.id));
+          db.export_batch_items = db.export_batch_items.filter((i) => remaining.has(i.batch_id));
+        }
+        return { rows: [], rowCount: before - db[tbl].length };
+      }
+
+      if (s.startsWith("INSERT INTO team_actors ")) {
+        db.team_actors.push({ name: params[0], satker: params[1], created_at: params[2], last_active_at: params[3] });
+      } else if (s.startsWith("INSERT INTO source_sync_status ")) {
+        db.source_sync_status.push({
+          slot_key: params[0], satker: params[1], file_name: params[2], file_last_modified: params[3],
+          file_sha256: params[4], file_size_bytes: params[5], row_count: params[6], delta_summary: params[7],
+          synced_by_name: params[8], synced_at: params[9],
+        });
+      } else if (s.startsWith("INSERT INTO source_files ")) {
+        assert.ok(Buffer.isBuffer(params[4]), "Restored source_files.file_bytes must be Buffer");
+        db.source_files.push({
+          slot_key: params[0], satker: params[1], file_name: params[2], file_last_modified: params[3],
+          file_bytes: params[4], parsed_json: parseJson(params[5]), synced_by_name: params[6], updated_at: params[7],
+        });
+      } else if (s.startsWith("INSERT INTO kbli_decisions ")) {
+        db.kbli_decisions.push({
+          row_key: params[0], satker: params[1], assignment_id: params[2], index1: params[3],
+          status_verifikasi: params[4], kategori_final: params[5], kbli_final: params[6], remark_code: params[7],
+          alasan: params[8], sync_konfirmasi: params[9], target_sheet: params[10], updated_by_name: params[11], updated_at: params[12],
+        });
+      } else if (s.startsWith("INSERT INTO ekstrim_decisions ")) {
+        db.ekstrim_decisions.push({
+          row_key: params[0], satker: params[1], payload: parseJson(params[2]), updated_by_name: params[3], updated_at: params[4],
+        });
+      } else if (s.startsWith("INSERT INTO konfirmasi_drafts ")) {
+        db.konfirmasi_drafts.push({
+          id: params[0], satker: params[1], source: params[2], source_key: params[3], target_sheet: params[4],
+          kab_kota: params[5], kecamatan: params[6], desa: params[7], sls: params[8], sub_sls: params[9],
+          id_assignment: params[10], index_1: params[11], code_identity: params[12], nama_usaha: params[13],
+          ub_umkm: params[14], variabel: params[15], deskripsi: params[16], nilai_usulan: parseJson(params[17]),
+          tindak_lanjut: params[18], keterangan: params[19], kategori: params[20], kbli: params[21],
+          nilai_asal: params[22] === null ? null : parseJson(params[22]), updated_by_name: params[23], updated_at: params[24],
+        });
+      } else if (s.startsWith("INSERT INTO ipas_drafts ")) {
+        db.ipas_drafts.push({
+          id: params[0], satker: params[1], nama: params[2], deskripsi: params[3],
+          variabel: params[4], rule: params[5], created_by_name: params[6], created_at: params[7],
+        });
+      } else if (s.startsWith("INSERT INTO ipas_result_files ")) {
+        db.ipas_result_files.push({
+          id: params[0], satker: params[1], file_name: params[2], file_sha256: params[3],
+          row_count: params[4], records_json: parseJson(params[5]), uploaded_by_name: params[6], uploaded_at: params[7],
+        });
+      } else if (s.startsWith("INSERT INTO kbli_decision_history ")) {
+        db.kbli_decision_history.push({
+          id: params[0], satker: params[1], row_key: params[2], assignment_id: params[3], index1: params[4],
+          nama_usaha: params[5], kbli_awal: params[6], kategori_awal: params[7], kbli_final: params[8],
+          kategori_final: params[9], status_verifikasi: params[10], alasan: params[11],
+          changed_by_name: params[12], changed_at: params[13],
+        });
+      } else if (s.startsWith("INSERT INTO export_batches ")) {
+        db.export_batches.push({
+          id: params[0], satker: params[1], file_kind: params[2], batch_number: params[3], status: params[4],
+          superseded_by_batch_no: params[5], file_name: params[6], row_count: params[7], summary_json: parseJson(params[8]),
+          downloaded_by_name: params[9], downloaded_at: params[10], confirmed_at: params[11], updated_at: params[12],
+        });
+      } else if (s.startsWith("INSERT INTO export_batch_items ")) {
+        const hasParent = db.export_batches.some((b) => b.id === params[1]);
+        assert.ok(hasParent, `Parent batch ${params[1]} must exist before inserting export_batch_items`);
+        db.export_batch_items.push({
+          id: params[0], batch_id: params[1], satker: params[2], file_kind: params[3], item_key: params[4],
+          actor_name: params[5], marker_status: params[6], content_hash: params[7], snapshot_json: parseJson(params[8]),
+        });
+      } else {
+        throw new Error(`Unhandled SQL in mockClient: ${s}`);
+      }
+      return { rows: [], rowCount: 1 };
+    },
+  };
+
+  // 1. CADANGKAN (export snapshot)
+  const snapshotObj = await exportBackupSnapshotDb({ actorName: "ega", recordLog: true }, mockClient);
+  assert.equal(snapshotObj.format, BACKUP_FORMAT);
+  assert.ok(buildBackupFileName(snapshotObj.created_at).startsWith("3206_SE2026_Snapshot_Cadangan_"));
+  assert.equal(typeof snapshotObj.tables.source_files[0].file_bytes_b64, "string");
+  assert.equal("file_bytes" in snapshotObj.tables.source_files[0], false);
+
+  const jsonSerialized = JSON.stringify(snapshotObj);
+  const expectedCounts = { ...snapshotObj.counts };
+  assert.deepEqual(expectedCounts, {
+    team_actors: 2,
+    source_sync_status: 1,
+    source_files: 1,
+    kbli_decisions: 2,
+    ekstrim_decisions: 1,
+    konfirmasi_drafts: 1,
+    ipas_drafts: 1,
+    ipas_result_files: 1,
+    kbli_decision_history: 1,
+    export_batches: 1,
+    export_batch_items: 1,
+    sync_logs: 2, // log-1 + backup_snapshot
+  });
+
+  // 2. UBAH / HAPUS DATA UJI
+  db.kbli_decisions.pop();
+  db.kbli_decisions[0].kbli_final = "99999";
+  db.konfirmasi_drafts = [];
+  db.ipas_drafts = [];
+  db.source_files = [];
+  db.export_batch_items = [];
+  db.export_batches = [];
+  db.team_actors.push({ name: "intruders", satker: "3206", created_at: "2026-12-09T00:00:00Z", last_active_at: "2026-12-09T00:00:00Z" });
+  db.ekstrim_decisions = [];
+
+  assert.equal(db.konfirmasi_drafts.length, 0);
+  assert.equal(db.source_files.length, 0);
+  assert.equal(db.team_actors.length, 3);
+
+  // 3. PULIHKAN (parse JSON -> validate -> restoreBackupSnapshotDb)
+  const parsedFromDisk = validateBackupSnapshot(JSON.parse(jsonSerialized));
+  const restoreRes = await restoreBackupSnapshotDb({ snapshot: parsedFromDisk, actorName: "ega", recordLog: false }, mockClient);
+  assert.equal(restoreRes.ok, true);
+
+  // 4. BANDINGKAN JUMLAH BARIS SEMUA TABEL & KONTENNYA
+  const afterCounts = Object.fromEntries(BACKUP_TABLE_NAMES.map((tbl) => [tbl, db[tbl].length]));
+  assert.deepEqual(afterCounts, expectedCounts);
+  assert.equal(db.kbli_decisions[0].kbli_final, "47111");
+  assert.equal(db.konfirmasi_drafts[0].nilai_asal, "47211");
+  assert.ok(Buffer.compare(db.source_files[0].file_bytes, sampleBytes) === 0, "Binary file_bytes restored bit-for-bit");
+  assert.ok(Buffer.compare(decodeBackupSourceFileBytes(snapshotObj.tables.source_files[0]), sampleBytes) === 0);
+
+  // Verify validation rejects broken or foreign snapshots
+  assert.throws(() => validateBackupSnapshot({ format: "wrong", version: 1, satker: "3206", tables: {} }));
+  assert.throws(() => validateBackupSnapshot({ ...parsedFromDisk, satker: "3205" }));
+  assert.throws(() =>
+    validateBackupSnapshot({
+      ...parsedFromDisk,
+      tables: {
+        ...parsedFromDisk.tables,
+        export_batch_items: [{ id: "bad", batch_id: "non-existent" }],
+      },
+    })
+  );
+
+  // Compact web upload helper removes parsed_json while keeping file_bytes_b64 valid
+  const stripped = stripRedundantParsedJsonForUpload(parsedFromDisk);
+  assert.equal("parsed_json" in stripped.tables.source_files[0], false);
+  assert.ok(Buffer.compare(decodeBackupSourceFileBytes(stripped.tables.source_files[0]), sampleBytes) === 0);
+  assert.ok(buildBackupFileName(snapshotObj.created_at, { gzip: true, prefix: "SE2026_Cadangan_PraPulih" }).endsWith(".json.gz"));
+  assert.ok(VERCEL_SAFE_UPLOAD_LIMIT_BYTES <= 4.5 * 1024 * 1024);
+});
+
+test("parseSourceWorkbookBySlot is 100% deterministic across repeated parses of identical files and stamps fresh engine versions", async () => {
+  assert.ok(fs.existsSync(INPUT_DIR));
+  const files = fs.readdirSync(INPUT_DIR).filter((f) => f.toLowerCase().endsWith(".xlsx") && !f.startsWith("~$"));
+  const testedSlots = new Set();
+  for (const fname of files) {
+    const slot = detectInputKindByFilename(fname);
+    if (!slot || testedSlots.has(slot)) continue;
+    testedSlots.add(slot);
+    const buf = fs.readFileSync(path.join(INPUT_DIR, fname));
+    const run1 = await parseSourceWorkbookBySlot(slot, buf, fname);
+    const run2 = await parseSourceWorkbookBySlot(slot, buf, fname);
+    const h1 = sha256Hex(JSON.stringify(run1));
+    const h2 = sha256Hex(JSON.stringify(run2));
+    assert.equal(h1, h2, `Repeated parse hash for slot ${slot} (${fname}) must be identical`);
+    if (slot === "kbli" || slot === "ntb" || slot === "ekstrim") {
+      assert.ok(Number(run1?.summary?.engine_version) >= 2, `Slot ${slot} must stamp engine_version`);
+    }
+  }
+  assert.ok(testedSlots.size >= 4, `Expected at least 4 local input slots tested, got ${testedSlots.size}`);
 });

@@ -17,12 +17,17 @@ import {
   ClipboardCheck,
   DatabaseBackup,
   Send,
+  ShieldAlert,
+  Download,
+  RotateCcw,
 } from "lucide-react";
 import { toast } from "sonner";
 import Modal from "@/components/Modal";
 import Badge from "@/components/Badge";
 import UploadGuideList from "@/components/UploadGuideList";
-import { fmtDraftNilai } from "@/lib/formatters";
+import { INPUT_SLOT_LABELS } from "@/lib/engines/constants";
+import { BACKUP_TABLE_LABELS, BACKUP_TABLE_NAMES } from "@/lib/backupSnapshot";
+import { fmtDraftNilai, fmtWib } from "@/lib/formatters";
 import { cleanActorName, isDuplicateActorName, sortAndFilterTeamActors } from "@/lib/syncState";
 import { useSession } from "@/context/SessionContext";
 
@@ -497,6 +502,13 @@ const GUIDE_TOPICS = [
     summary: "Unduh file setor (.xlsx), kirim ke folder tujuan, dan konfirmasi batch.",
     icon: Send,
   },
+  {
+    key: "backup",
+    number: "04",
+    title: "Cadangan & Pemulihan",
+    summary: "Retensi 6 jam, jadwal cadangan harian, dan aturan penyimpanan rahasia.",
+    icon: ShieldAlert,
+  },
 ];
 
 const REMARK_CODES = [
@@ -785,8 +797,257 @@ export function GuideModal() {
                 </div>
               </div>
             )}
+
+            {topic === "backup" && (
+              <div className="space-y-3">
+                <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3 text-amber-900">
+                  <div className="font-semibold">Retensi Pemulihan Database Neon: 6 Jam</div>
+                  <p className="mt-1 leading-relaxed text-amber-800">
+                    Riwayat pemulihan otomatis database Neon (<i>Point-in-Time Recovery</i>) hanya menyimpan perubahan{" "}
+                    <b>6 jam terakhir</b>. Jika terjadi kesalahan unggah atau hapus data dan baru diketahui setelah lebih dari 6 jam, pemulihan hanya bisa dilakukan melalui file cadangan JSON.
+                  </p>
+                </div>
+
+                <ol className="space-y-2">
+                  <li className="rounded-xl border border-slate-200 p-3">
+                    <div className="font-semibold text-slate-900">1. Jadwal Cadangan Harian</div>
+                    <p className="mt-0.5 text-slate-600">
+                      Unduh tombol <b>Cadangan Snapshot JSON</b> di halaman Beranda minimal <b>1 kali sehari</b> (saat akhir pengerjaan harian) serta setiap kali sebelum mengganti file sumber atau menghapus hasil IPAS.
+                    </p>
+                  </li>
+                  <li className="rounded-xl border border-slate-200 p-3">
+                    <div className="font-semibold text-slate-900">2. Aturan Penyimpanan File Cadangan (Data Rahasia)</div>
+                    <p className="mt-0.5 text-slate-600">
+                      File snapshot berisi data mikro usaha SE2026 yang bersifat <b>rahasia</b>. Simpan hanya pada folder kerja terproteksi/OneDrive resmi satker dan <b>jangan pernah membagikan file cadangan lewat aplikasi pesan</b> (WhatsApp, Telegram, dll.).
+                    </p>
+                  </li>
+                  <li className="rounded-xl border border-slate-200 p-3">
+                    <div className="font-semibold text-slate-900">3. Cara Pemulihan Database (Web &amp; CLI)</div>
+                    <p className="mt-0.5 text-slate-600">
+                      Gunakan tombol <b>Pulihkan dari Cadangan</b> di Beranda (mendukung <code>.json.gz</code> dan <code>.json</code> hingga batas unggah Vercel 4,5 MB terkompresi — aplikasi otomatis mengunduh cadangan kondisi sekarang dan meminta konfirmasi ketik <code>PULIHKAN</code>). Untuk file besar di atas batas Vercel, gunakan skrip CLI{" "}
+                      <code>node scripts/pulihkan-cadangan.mjs &lt;file.json.gz&gt;</code>.
+                    </p>
+                  </li>
+                </ol>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => navigateTo("/")}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700"
+                  >
+                    Buka Beranda &amp; Cadangan
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
+      </div>
+    </Modal>
+  );
+}
+
+export function SourceConfirmModal() {
+  const { pendingFileAction, pendingFileBusy, confirmPendingFileAction, cancelPendingFileAction } = useSession();
+  const [confirmPhrase, setConfirmPhrase] = useState("");
+
+  useEffect(() => {
+    setConfirmPhrase("");
+  }, [pendingFileAction]);
+
+  if (!pendingFileAction) return null;
+
+  const isReplace = pendingFileAction.type === "replace_slots";
+  const isDelete = pendingFileAction.type === "delete_ipas_result";
+  const isRestore = pendingFileAction.type === "restore_backup";
+  const overVercelLimit = Boolean(isRestore && pendingFileAction.overVercelLimit);
+  const restoreBlocked = isRestore && (overVercelLimit || confirmPhrase.trim() !== "PULIHKAN");
+
+  const title = isReplace
+    ? "Konfirmasi Ganti File Sumber"
+    : isDelete
+      ? "Konfirmasi Hapus File Hasil IPAS"
+      : "Konfirmasi Pulihkan Database dari Cadangan";
+
+  const subtitle = isReplace
+    ? "File sumber pada slot ini sudah ada di database tim."
+    : isDelete
+      ? "Tindakan ini akan menghapus data file tersebut dari database tim."
+      : "Seluruh tabel database Satker 3206 akan digantikan dengan isi snapshot cadangan.";
+
+  return (
+    <Modal
+      open={Boolean(pendingFileAction)}
+      onClose={cancelPendingFileAction}
+      title={title}
+      subtitle={subtitle}
+      maxWidth="max-w-lg"
+    >
+      <div className="space-y-4 text-xs text-slate-700">
+        {isReplace && (
+          <>
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-amber-900">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div>
+                  Mengganti file sumber akan memperbarui dataset tim secara langsung dan membersihkan entri keputusan lama yang barisnya sudah tidak ada pada rilis terbaru. Disarankan mengunduh <b>Cadangan Snapshot JSON</b> terlebih dahulu jika ragu.
+                </div>
+              </div>
+            </div>
+            <div className="max-h-52 space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-2.5">
+              {pendingFileAction.items.map((item) => (
+                <div key={item.kind} className="rounded-lg bg-slate-50 px-2.5 py-2">
+                  <div className="font-semibold text-slate-900">{INPUT_SLOT_LABELS[item.kind] || item.kind}</div>
+                  {item.existingName ? (
+                    <div className="mt-0.5 text-[11px] text-slate-600">
+                      File lama: <span className="font-mono text-rose-700">{item.existingName}</span>
+                    </div>
+                  ) : null}
+                  <div className="text-[11px] text-slate-600">
+                    File baru: <span className="font-mono text-emerald-700">{item.file?.name}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {isDelete && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 text-rose-900">
+            <div className="flex items-start gap-2">
+              <Trash2 className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <div>
+                Anda akan menghapus file Hasil IPAS <span className="font-mono font-semibold">{pendingFileAction.fileName}</span> (
+                <b>{pendingFileAction.rowCount}</b> usaha) dari database tim. Data di halaman <b>Minus &amp; Ekstrim</b> tidak lagi menyertakan catatan dari file ini.
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isRestore && (
+          <>
+            <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3 text-rose-900">
+              <div className="flex items-start gap-2">
+                <RotateCcw className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                <div>
+                  Pemulihan akan mengganti seluruh isi tabel Satker 3206 dengan snapshot di bawah. Sebelum menimpa database, aplikasi <b>otomatis mengunduh cadangan keadaan sekarang</b> (<code>3206_SE2026_Cadangan_PraPulih_*.json.gz</code>) dan mencatat kejadian di <code>sync_logs</code>.
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-[11px]">
+              <div>
+                File: <span className="font-mono font-semibold text-slate-900">{pendingFileAction.fileName}</span>
+              </div>
+              <div>
+                Waktu cadangan: <b>{fmtWib(pendingFileAction.createdAt)}</b> · Oleh <b>{pendingFileAction.createdByName}</b>
+              </div>
+              {pendingFileAction.estimatedUploadBytes != null && (
+                <div>
+                  Ukuran unggah terkompresi (tanpa cache parser):{" "}
+                  <span className="font-mono font-semibold text-slate-900">
+                    {(pendingFileAction.estimatedUploadBytes / (1024 * 1024)).toFixed(2)} MB
+                  </span>{" "}
+                  <span className="text-slate-500">(batas Vercel: 4,50 MB)</span>
+                </div>
+              )}
+            </div>
+
+            <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200">
+              <table className="w-full text-left text-[11px]">
+                <thead className="sticky top-0 bg-slate-100 text-slate-700">
+                  <tr>
+                    <th className="px-2.5 py-1.5 font-semibold">Tabel</th>
+                    <th className="px-2.5 py-1.5 text-right font-semibold">Sekarang</th>
+                    <th className="px-2.5 py-1.5 text-right font-semibold">Cadangan</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {BACKUP_TABLE_NAMES.map((tbl) => {
+                    const curCnt = Number(pendingFileAction.currentCounts?.[tbl] ?? 0);
+                    const snapCnt = Number(pendingFileAction.counts?.[tbl] ?? 0);
+                    const diff = snapCnt - curCnt;
+                    return (
+                      <tr key={tbl} className={diff !== 0 ? "bg-amber-50/40" : ""}>
+                        <td className="px-2.5 py-1 font-medium text-slate-800">
+                          {BACKUP_TABLE_LABELS[tbl] || tbl}{" "}
+                          <span className="font-mono text-[10px] text-slate-400">({tbl})</span>
+                        </td>
+                        <td className="px-2.5 py-1 text-right font-mono text-slate-700">{curCnt}</td>
+                        <td className="px-2.5 py-1 text-right font-mono font-semibold text-slate-900">
+                          {snapCnt}
+                          {diff !== 0 && (
+                            <span className={`ml-1 text-[10px] ${diff < 0 ? "text-rose-600" : "text-emerald-700"}`}>
+                              ({diff > 0 ? `+${diff}` : diff})
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {overVercelLimit ? (
+              <div className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-[11px] text-rose-900">
+                <div className="font-semibold">Ukuran melewati batas unggah web Vercel (4,5 MB)</div>
+                <p className="mt-1">
+                  File ini terlalu besar untuk diunggah lewat antarmuka web Vercel. Jalankan pemulihan langsung melalui skrip CLI:
+                </p>
+                <pre className="mt-1.5 overflow-x-auto rounded-lg bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] text-slate-100">
+                  {`node scripts/pulihkan-cadangan.mjs "${pendingFileAction.fileName}"`}
+                </pre>
+              </div>
+            ) : (
+              <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                <label className="block text-[11px] font-semibold text-slate-800">
+                  Ketik <span className="font-mono text-rose-700">PULIHKAN</span> untuk mengaktifkan tombol pemulihan:
+                </label>
+                <input
+                  type="text"
+                  value={confirmPhrase}
+                  onChange={(e) => setConfirmPhrase(e.target.value)}
+                  placeholder="Ketik PULIHKAN di sini..."
+                  disabled={pendingFileBusy}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-rose-500 focus:outline-none"
+                />
+              </div>
+            )}
+          </>
+        )}
+
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            disabled={pendingFileBusy}
+            onClick={cancelPendingFileAction}
+            className="rounded-xl border border-slate-200 bg-white px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            disabled={pendingFileBusy || restoreBlocked}
+            onClick={confirmPendingFileAction}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 font-semibold text-white disabled:opacity-50 ${
+              isDelete || isRestore ? "bg-rose-600 hover:bg-rose-700" : "bg-orange-600 hover:bg-orange-700"
+            }`}
+          >
+            {isReplace && <Check className="h-3.5 w-3.5" />}
+            {isDelete && <Trash2 className="h-3.5 w-3.5" />}
+            {isRestore && <RotateCcw className="h-3.5 w-3.5" />}
+            {pendingFileBusy
+              ? "Memproses..."
+              : isReplace
+                ? "Ya, Ganti File Sumber"
+                : isDelete
+                  ? "Ya, Hapus File"
+                  : "Ya, Pulihkan Database"}
+          </button>
+        </div>
       </div>
     </Modal>
   );

@@ -36,12 +36,46 @@ import { parseDashboardWorkbook } from "@/lib/engines/dashboardEngine";
 import {
   auditBusinessMetrics,
   buildDefaultIpasRule,
+  EKSTRIM_ENGINE_VERSION,
+  NTB_ENGINE_VERSION,
   parseEkstrimWorkbook,
   parseNtbWorkbook,
   simulateHealthyFix,
 } from "@/lib/engines/ntbEkstrimEngine";
 import { loadAllInputFilesIdb, saveInputFileIdb } from "@/lib/engines/storageIdb";
 import { triggerBlobDownload } from "@/lib/engines/checkpointUtils";
+import {
+  buildBackupFileName,
+  stripRedundantParsedJsonForUpload,
+  validateBackupSnapshot,
+  VERCEL_SAFE_UPLOAD_LIMIT_BYTES,
+} from "@/lib/backupSnapshot";
+
+async function readBackupTextFromFile(file) {
+  const buf = await file.arrayBuffer();
+  const u8 = new Uint8Array(buf);
+  const isGz =
+    String(file?.name || "").toLowerCase().endsWith(".gz") ||
+    (u8.length >= 2 && u8[0] === 0x1f && u8[1] === 0x8b);
+  if (!isGz) {
+    return new TextDecoder("utf-8").decode(u8);
+  }
+  if (typeof DecompressionStream !== "function") {
+    throw new Error("Browser ini belum mendukung baca file .json.gz langsung. Gunakan Chrome/Edge terbaru atau jalankan CLI scripts/pulihkan-cadangan.mjs.");
+  }
+  const stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).text();
+}
+
+async function gzipCompressJsonString(jsonStr) {
+  const rawBytes = new TextEncoder().encode(jsonStr);
+  if (typeof CompressionStream !== "function") {
+    return { bytes: rawBytes, isGzip: false };
+  }
+  const stream = new Blob([rawBytes]).stream().pipeThrough(new CompressionStream("gzip"));
+  const ab = await new Response(stream).arrayBuffer();
+  return { bytes: new Uint8Array(ab), isGzip: true };
+}
 import {
   buildEmptyInputsMeta,
   countActiveKbliReviewed,
@@ -102,6 +136,8 @@ export function SessionProvider({ children }) {
     syncError: "",
     lastDecisionSync: null,
     lastSourceSync: null,
+    lastBackupSync: null,
+    tableCounts: {},
     sourceSyncStatus: {},
     syncLogs: [],
   });
@@ -131,6 +167,9 @@ export function SessionProvider({ children }) {
   const [guideOpen, setGuideOpen] = useState(false);
   const [actorModalOpen, setActorModalOpen] = useState(false);
   const [exportWorkflow, setExportWorkflow] = useState(null);
+  const [pendingFileAction, setPendingFileAction] = useState(null);
+  const [pendingFileBusy, setPendingFileBusy] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
 
   const extraMicrodataRecords = useMemo(() => {
     const byKey = new Map();
@@ -280,16 +319,23 @@ export function SessionProvider({ children }) {
       if (ds.ntb) setNtbData(ds.ntb);
       else if (!nextMeta.ntb?.exists) setNtbData(EMPTY_NTB);
 
-      setEkstrimData(ds.ekstrim || EMPTY_EKSTRIM);
+      const hasFreshEkstrim = ds.ekstrim?.summary?.engine_version === EKSTRIM_ENGINE_VERSION;
+      if (ds.ekstrim && hasFreshEkstrim) {
+        setEkstrimData(ds.ekstrim);
+      } else if (!nextMeta.ekstrim?.exists) {
+        setEkstrimData(EMPTY_EKSTRIM);
+      }
       setKonfirmasiData(ds.konfirmasi || EMPTY_KONFIRMASI);
       setIpasData(ds.ipas || EMPTY_IPAS);
       setDashboardTables(ds.dashboard ? [ds.dashboard] : []);
 
       const savedFiles = await loadAllInputFilesIdb();
 
-      // Hydrate heavy datasets (e.g., kbli, ntb) omitted from /api/sync/state using SHA-256 IndexedDB cache
-      // or raw binary .xlsx download (/api/sync/source/[slot]) so every Vercel payload stays well under 4.5 MB.
-      const omittedRemoteSlots = Object.keys(nextMeta).filter((kind) => nextMeta[kind]?.exists && !ds[kind]);
+      // Hydrate heavy/stale datasets (e.g., kbli, ntb, or old-engine ekstrim) using SHA-256 IndexedDB cache
+      // or raw binary .xlsx download (/api/sync/source/[slot]) so zero re-upload is needed after deploys.
+      const omittedRemoteSlots = Object.keys(nextMeta).filter(
+        (kind) => nextMeta[kind]?.exists && (!ds[kind] || (kind === "ekstrim" && !hasFreshEkstrim))
+      );
       await Promise.all(
         omittedRemoteSlots.map(async (kind) => {
           const expectedSha = statusMap[kind]?.file_sha256 || "";
@@ -297,10 +343,21 @@ export function SessionProvider({ children }) {
           if (cached?.bytes && (!expectedSha || cached?.sha256 === expectedSha)) {
             fileBuffersRef.current[kind] = cached;
             const hasFreshSchema =
-              kind !== "kbli" ||
-              (cached.parsed?.summary?.engine_version === KBLI_ENGINE_VERSION &&
-                cached.parsed?.records?.[0] &&
-                "alt_kbli" in cached.parsed.records[0]);
+              kind === "kbli"
+                ? Boolean(
+                    cached.parsed?.summary?.engine_version === KBLI_ENGINE_VERSION &&
+                      cached.parsed?.records?.[0] &&
+                      "alt_kbli" in cached.parsed.records[0]
+                  )
+                : kind === "ntb"
+                  ? Boolean(
+                      cached.parsed?.summary?.engine_version === NTB_ENGINE_VERSION &&
+                        "zero_aset_count" in (cached.parsed?.summary || {}) &&
+                        "empty_kbli_count" in (cached.parsed?.summary || {})
+                    )
+                  : kind === "ekstrim"
+                    ? Boolean(cached.parsed?.summary?.engine_version === EKSTRIM_ENGINE_VERSION)
+                    : true;
             if (cached.parsed && hasFreshSchema) {
               applyParsedDataset(kind, cached.parsed);
             } else {
@@ -376,6 +433,8 @@ export function SessionProvider({ children }) {
         syncError: "",
         lastDecisionSync: data.last_decision_sync || null,
         lastSourceSync: data.last_source_sync || null,
+        lastBackupSync: data.last_backup_sync || null,
+        tableCounts: data.table_counts || {},
         sourceSyncStatus: statusMap,
         syncLogs: data.sync_logs || [],
       });
@@ -622,17 +681,42 @@ export function SessionProvider({ children }) {
     [actorName, uploadSlotToNeon, parseSingleSlot, applyParsedDataset, applyDeltaLocally, recordLocalLog]
   );
 
-  const loadSingleSlotFile = useCallback(
-    async (kind, file) => {
-      if (!file) return;
+  const executeSlotUpload = useCallback(
+    async (items, isSingle = false) => {
       try {
-        await loadFilesIntoSession([{ kind, file }]);
-        toast.success(`${INPUT_SLOT_LABELS[kind] || kind} disimpan ke database: ${file.name}`);
+        const n = await loadFilesIntoSession(items);
+        if (isSingle && items[0]) {
+          toast.success(`${INPUT_SLOT_LABELS[items[0].kind] || items[0].kind} disimpan ke database: ${items[0].file.name}`);
+        } else {
+          toast.success(`${n} file Excel disimpan ke database tim.`);
+        }
+        return n;
       } catch (err) {
         toast.error(err.message || "Gagal memuat file Excel.");
+        return 0;
       }
     },
     [loadFilesIntoSession]
+  );
+
+  const loadSingleSlotFile = useCallback(
+    async (kind, file) => {
+      if (!file) return;
+      const existingName =
+        inputMeta?.[kind]?.exists
+          ? inputMeta[kind]?.name || dbStatus.sourceSyncStatus?.[kind]?.file_name || kind
+          : dbStatus.sourceSyncStatus?.[kind]?.file_name || "";
+      if (existingName) {
+        setPendingFileAction({
+          type: "replace_slots",
+          isSingle: true,
+          items: [{ kind, file, existingName }],
+        });
+        return;
+      }
+      await executeSlotUpload([{ kind, file }], true);
+    },
+    [dbStatus.sourceSyncStatus, executeSlotUpload, inputMeta]
   );
 
   const loadMultipleFilesAuto = useCallback(
@@ -646,16 +730,24 @@ export function SessionProvider({ children }) {
         toast.error("Tidak ada file Excel SE2026 yang cocok dengan nama standar.");
         return 0;
       }
-      try {
-        const n = await loadFilesIntoSession(matched);
-        toast.success(`${n} file Excel disimpan ke database tim.`);
-        return n;
-      } catch (err) {
-        toast.error(err.message || "Gagal mengunggah beberapa file ke database.");
+      const enriched = matched.map((m) => ({
+        ...m,
+        existingName:
+          inputMeta?.[m.kind]?.exists
+            ? inputMeta[m.kind]?.name || dbStatus.sourceSyncStatus?.[m.kind]?.file_name || m.kind
+            : dbStatus.sourceSyncStatus?.[m.kind]?.file_name || "",
+      }));
+      if (enriched.some((m) => Boolean(m.existingName))) {
+        setPendingFileAction({
+          type: "replace_slots",
+          isSingle: false,
+          items: enriched,
+        });
         return 0;
       }
+      return executeSlotUpload(matched, false);
     },
-    [loadFilesIntoSession]
+    [dbStatus.sourceSyncStatus, executeSlotUpload, inputMeta]
   );
 
   const buildSyncedKonfirmasiDrafts = useCallback((rec, dec, currentDrafts, actor) => {
@@ -1804,15 +1896,10 @@ export function SessionProvider({ children }) {
     [actorName, recordLocalLog]
   );
 
-  const deleteIpasResultFile = useCallback(
+  const executeDeleteIpasResultFile = useCallback(
     async (id) => {
       if (!id) return;
       const actor = normalizeActorName(actorName);
-      const target = ipasResultFiles.find((f) => f.id === id);
-      if (target && isOwnedByOtherActor(target.uploaded_by_name, actor)) {
-        toast.error(`File Hasil IPAS ini diunggah oleh ${target.uploaded_by_name} dan hanya bisa dihapus olehnya.`);
-        return;
-      }
       try {
         const res = await apiJson(`/api/sync/ipas-results?id=${encodeURIComponent(id)}`, {
           method: "DELETE",
@@ -1826,6 +1913,187 @@ export function SessionProvider({ children }) {
     },
     [actorName]
   );
+
+  const deleteIpasResultFile = useCallback(
+    async (id, { bypassConfirm = false } = {}) => {
+      if (!id) return;
+      const actor = normalizeActorName(actorName);
+      const target = ipasResultFiles.find((f) => f.id === id);
+      if (target && isOwnedByOtherActor(target.uploaded_by_name, actor)) {
+        toast.error(`File Hasil IPAS ini diunggah oleh ${target.uploaded_by_name} dan hanya bisa dihapus olehnya.`);
+        return;
+      }
+      if (!bypassConfirm) {
+        setPendingFileAction({
+          type: "delete_ipas_result",
+          id,
+          fileName: target?.file_name || id,
+          rowCount: target?.row_count || 0,
+        });
+        return;
+      }
+      await executeDeleteIpasResultFile(id);
+    },
+    [actorName, executeDeleteIpasResultFile, ipasResultFiles]
+  );
+
+  const downloadBackupSnapshot = useCallback(
+    async ({ prefix = "SE2026_Snapshot_Cadangan", recordLog = true, silent = false } = {}) => {
+      const actor = normalizeActorName(actorName);
+      setBackupBusy(true);
+      try {
+        const res = await fetch("/api/sync/backup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ actor_name: actor, prefix, record_log: recordLog }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.detail || `Gagal mengunduh cadangan (${res.status}).`);
+        }
+        const gzBytes = await res.arrayBuffer();
+        const backupAt = res.headers.get("X-Backup-Created-At") || new Date().toISOString();
+        const filename =
+          res.headers.get("X-Backup-Filename") || buildBackupFileName(backupAt, { gzip: true, prefix });
+        triggerBlobDownload(new Blob([gzBytes], { type: "application/gzip" }), filename);
+
+        if (recordLog) {
+          setDbStatus((prev) => ({
+            ...prev,
+            lastBackupSync: {
+              created_at: backupAt,
+              actor_name: actor,
+              summary: "Unduh Cadangan Snapshot JSON",
+            },
+          }));
+          recordLocalLog("backup_snapshot", "Unduh Cadangan Snapshot JSON", backupAt, actor);
+        }
+        if (!silent) {
+          const sizeMb = (gzBytes.byteLength / (1024 * 1024)).toFixed(2);
+          toast.success(`Cadangan Snapshot (.json.gz, ${sizeMb} MB) diunduh (${filename}). Simpan aman & rahasia.`);
+        }
+        return { filename, created_at: backupAt, byteLength: gzBytes.byteLength };
+      } catch (err) {
+        if (!silent) toast.error(err?.message || "Gagal membuat cadangan snapshot JSON.");
+        return null;
+      } finally {
+        setBackupBusy(false);
+      }
+    },
+    [actorName, recordLocalLog]
+  );
+
+  const executeRestoreBackup = useCallback(
+    async (snapshot) => {
+      const actor = normalizeActorName(actorName);
+      setBackupBusy(true);
+      try {
+        // Pengaman 3(a): wajib simpan cadangan kondisi sekarang sebelum menimpa database
+        const preBackup = await downloadBackupSnapshot({
+          prefix: "SE2026_Cadangan_PraPulih",
+          recordLog: true,
+          silent: true,
+        });
+        if (!preBackup) {
+          throw new Error("Pemulihan dibatalkan: gagal mengunduh cadangan kondisi sekarang sebagai pengaman.");
+        }
+
+        const compactPayload = stripRedundantParsedJsonForUpload(snapshot);
+        const bodyJson = JSON.stringify({ actor_name: actor, snapshot: compactPayload });
+        const { bytes, isGzip } = await gzipCompressJsonString(bodyJson);
+        if (bytes.byteLength > VERCEL_SAFE_UPLOAD_LIMIT_BYTES) {
+          throw new Error(
+            `Ukuran unggah terkompresi (${(bytes.byteLength / (1024 * 1024)).toFixed(2)} MB) melebihi batas payload web 4,5 MB Vercel. Jalankan pemulihan melalui CLI: node scripts/pulihkan-cadangan.mjs`
+          );
+        }
+
+        const res = await fetch("/api/sync/restore", {
+          method: "POST",
+          headers: {
+            "Content-Type": isGzip ? "application/gzip" : "application/json",
+            ...(isGzip ? { "Content-Encoding": "gzip" } : {}),
+            "X-Actor-Name": encodeURIComponent(actor),
+          },
+          body: bytes,
+        });
+        const result = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(result.detail || `Gagal memulihkan database (${res.status}).`);
+        }
+
+        await refreshFromNeon({ silent: true });
+        toast.success(`Database berhasil dipulihkan. Cadangan kondisi sebelumnya tersimpan: ${preBackup.filename}`);
+        return result;
+      } catch (err) {
+        toast.error(err?.message || "Gagal memulihkan database dari cadangan.");
+        return null;
+      } finally {
+        setBackupBusy(false);
+      }
+    },
+    [actorName, downloadBackupSnapshot, refreshFromNeon]
+  );
+
+  const restoreBackupFromFile = useCallback(
+    async (file) => {
+      if (!file) return;
+      try {
+        const text = await readBackupTextFromFile(file);
+        const parsed = JSON.parse(text);
+        const valid = validateBackupSnapshot(parsed);
+
+        const compactPayload = stripRedundantParsedJsonForUpload(valid);
+        const compactJson = JSON.stringify({ actor_name: normalizeActorName(actorName), snapshot: compactPayload });
+        const { bytes } = await gzipCompressJsonString(compactJson);
+        const estimatedUploadBytes = bytes.byteLength;
+        const overVercelLimit = estimatedUploadBytes > VERCEL_SAFE_UPLOAD_LIMIT_BYTES;
+
+        // Ambil jumlah baris terkini agar perbandingan Sekarang vs Cadangan akurat
+        const liveState = await apiJson("/api/sync/state", { method: "GET" }).catch(() => null);
+        const currentCounts = liveState?.table_counts || dbStatus.tableCounts || {};
+
+        setPendingFileAction({
+          type: "restore_backup",
+          fileName: file.name,
+          createdAt: valid.created_at,
+          createdByName: valid.created_by_name,
+          counts: valid.counts,
+          currentCounts,
+          estimatedUploadBytes,
+          overVercelLimit,
+          snapshot: valid,
+        });
+      } catch (err) {
+        toast.error(err?.message || "File cadangan JSON tidak valid atau rusak.");
+      }
+    },
+    [actorName, dbStatus.tableCounts]
+  );
+
+  const confirmPendingFileAction = useCallback(async () => {
+    if (!pendingFileAction || pendingFileBusy) return;
+    setPendingFileBusy(true);
+    try {
+      if (pendingFileAction.type === "replace_slots") {
+        await executeSlotUpload(
+          pendingFileAction.items.map(({ kind, file }) => ({ kind, file })),
+          Boolean(pendingFileAction.isSingle)
+        );
+      } else if (pendingFileAction.type === "delete_ipas_result") {
+        await executeDeleteIpasResultFile(pendingFileAction.id);
+      } else if (pendingFileAction.type === "restore_backup") {
+        await executeRestoreBackup(pendingFileAction.snapshot);
+      }
+      setPendingFileAction(null);
+    } finally {
+      setPendingFileBusy(false);
+    }
+  }, [executeDeleteIpasResultFile, executeRestoreBackup, executeSlotUpload, pendingFileAction, pendingFileBusy]);
+
+  const cancelPendingFileAction = useCallback(() => {
+    if (pendingFileBusy) return;
+    setPendingFileAction(null);
+  }, [pendingFileBusy]);
 
   const logout = useCallback(async () => {
     setActorName("");
@@ -2013,6 +2281,13 @@ export function SessionProvider({ children }) {
         loadMultipleFilesAuto,
         appendMicrodataFile,
         deleteIpasResultFile,
+        pendingFileAction,
+        pendingFileBusy,
+        confirmPendingFileAction,
+        cancelPendingFileAction,
+        downloadBackupSnapshot,
+        restoreBackupFromFile,
+        backupBusy,
         saveKbliDecision,
         deleteKbliDecision,
         deleteKbliDecisionsBatch,

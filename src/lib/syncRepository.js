@@ -2,6 +2,13 @@
 
 import { query, withTransaction } from "./db.js";
 import { ensureDbSchema } from "./dbSchema.js";
+import {
+  buildBackupSnapshotPayload,
+  decodeBackupSourceFileBytes,
+  summarizeBackupCounts,
+  validateBackupSnapshot,
+} from "./backupSnapshot.js";
+import { parseSourceWorkbookBySlot } from "./sourceParser.js";
 import { EXPORT_KIND_LABELS, INPUT_SLOT_LABELS, SATKER_CODE, SATKER_NAME } from "./engines/constants.js";
 import {
   buildEkstrimVariableDeskripsi,
@@ -317,6 +324,8 @@ export async function getWorkspaceState({ requestedActor = "" } = {}) {
     batchesRes,
     disetorItemsRes,
     kbliHistoryRes,
+    lastBackupRes,
+    tableCountsRes,
   ] = await Promise.all([
       // Omit parsed_json for large slots (kbli, ntb) so /api/sync/state stays well below Vercel's 4.5 MB payload limit;
       // clients hydrate those slots from IndexedDB by file_sha256 or fetch raw .xlsx via /api/sync/source/[slot].
@@ -415,6 +424,30 @@ export async function getWorkspaceState({ requestedActor = "" } = {}) {
          FROM kbli_decision_history
          WHERE satker = $1
          ORDER BY changed_at DESC, id DESC`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT action_type, summary, actor_name, created_at
+         FROM sync_logs
+         WHERE satker = $1 AND action_type = 'backup_snapshot'
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [SATKER_CODE]
+      ),
+      query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM team_actors WHERE satker = $1) AS team_actors,
+           (SELECT COUNT(*)::int FROM source_sync_status WHERE satker = $1) AS source_sync_status,
+           (SELECT COUNT(*)::int FROM source_files WHERE satker = $1) AS source_files,
+           (SELECT COUNT(*)::int FROM kbli_decisions WHERE satker = $1) AS kbli_decisions,
+           (SELECT COUNT(*)::int FROM ekstrim_decisions WHERE satker = $1) AS ekstrim_decisions,
+           (SELECT COUNT(*)::int FROM konfirmasi_drafts WHERE satker = $1) AS konfirmasi_drafts,
+           (SELECT COUNT(*)::int FROM ipas_drafts WHERE satker = $1) AS ipas_drafts,
+           (SELECT COUNT(*)::int FROM ipas_result_files WHERE satker = $1) AS ipas_result_files,
+           (SELECT COUNT(*)::int FROM kbli_decision_history WHERE satker = $1) AS kbli_decision_history,
+           (SELECT COUNT(*)::int FROM export_batches WHERE satker = $1) AS export_batches,
+           (SELECT COUNT(*)::int FROM export_batch_items WHERE satker = $1) AS export_batch_items,
+           (SELECT COUNT(*)::int FROM sync_logs WHERE satker = $1) AS sync_logs`,
         [SATKER_CODE]
       ),
     ]);
@@ -631,6 +664,15 @@ export async function getWorkspaceState({ requestedActor = "" } = {}) {
     changed_at: toIsoOrNull(r.changed_at),
   }));
 
+  const lastBackupRow = lastBackupRes.rows[0] || null;
+  const lastBackupSync = lastBackupRow
+    ? {
+        created_at: toIsoOrNull(lastBackupRow.created_at),
+        actor_name: lastBackupRow.actor_name || `Tim ${SATKER_CODE}`,
+        summary: lastBackupRow.summary || "",
+      }
+    : null;
+
   return {
     db_connected: true,
     satker: SATKER_CODE,
@@ -650,6 +692,8 @@ export async function getWorkspaceState({ requestedActor = "" } = {}) {
     current_actor: currentActor,
     last_source_sync: lastSourceSync,
     last_decision_sync: lastDecisionSync,
+    last_backup_sync: lastBackupSync,
+    table_counts: tableCountsRes.rows[0] || {},
   };
 }
 
@@ -2055,3 +2099,358 @@ export async function cancelExportBatchDb({ batchId, actorName }) {
     };
   });
 }
+
+/** Exports a complete JSON snapshot of all Satker 3206 tables (including binary source_files as base64). */
+export async function exportBackupSnapshotDb({ actorName, recordLog = true } = {}, clientOverride = null) {
+  if (!clientOverride) {
+    await ensureDbSchema();
+  }
+  const actor = normalizeActorName(actorName);
+  const run = async (client) => {
+    const createdAt = new Date().toISOString();
+    if (recordLog) {
+      await appendSyncLog(client, {
+        actionType: "backup_snapshot",
+        summary: `Unduh Cadangan Snapshot JSON`,
+        actorName: actor,
+      });
+      await touchActorLastActive(client, actor);
+    }
+
+    const teamActorsRes = await client.query(`SELECT name, satker, created_at, last_active_at FROM team_actors WHERE satker = $1 ORDER BY LOWER(name) ASC`, [SATKER_CODE]);
+    const sourceStatusRes = await client.query(`SELECT slot_key, satker, file_name, file_last_modified, file_sha256, file_size_bytes, row_count, delta_summary, synced_by_name, synced_at FROM source_sync_status WHERE satker = $1 ORDER BY slot_key ASC`, [SATKER_CODE]);
+    const sourceFilesRes = await client.query(`SELECT slot_key, satker, file_name, file_last_modified, file_bytes, parsed_json, synced_by_name, updated_at FROM source_files WHERE satker = $1 ORDER BY slot_key ASC`, [SATKER_CODE]);
+    const kbliRes = await client.query(`SELECT row_key, satker, assignment_id, index1, status_verifikasi, kategori_final, kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet, updated_by_name, updated_at FROM kbli_decisions WHERE satker = $1 ORDER BY row_key ASC`, [SATKER_CODE]);
+    const ekstrimRes = await client.query(`SELECT row_key, satker, payload, updated_by_name, updated_at FROM ekstrim_decisions WHERE satker = $1 ORDER BY row_key ASC`, [SATKER_CODE]);
+    const konfRes = await client.query(`SELECT id, satker, source, source_key, target_sheet, kab_kota, kecamatan, desa, sls, sub_sls, id_assignment, index_1, code_identity, nama_usaha, ub_umkm, variabel, deskripsi, nilai_usulan, tindak_lanjut, keterangan, kategori, kbli, nilai_asal, updated_by_name, updated_at FROM konfirmasi_drafts WHERE satker = $1 ORDER BY id ASC`, [SATKER_CODE]);
+    const ipasRes = await client.query(`SELECT id, satker, nama, deskripsi, variabel, rule, created_by_name, created_at FROM ipas_drafts WHERE satker = $1 ORDER BY id ASC`, [SATKER_CODE]);
+    const ipasResultRes = await client.query(`SELECT id, satker, file_name, file_sha256, row_count, records_json, uploaded_by_name, uploaded_at FROM ipas_result_files WHERE satker = $1 ORDER BY id ASC`, [SATKER_CODE]);
+    const historyRes = await client.query(`SELECT id, satker, row_key, assignment_id, index1, nama_usaha, kbli_awal, kategori_awal, kbli_final, kategori_final, status_verifikasi, alasan, changed_by_name, changed_at FROM kbli_decision_history WHERE satker = $1 ORDER BY id ASC`, [SATKER_CODE]);
+    const batchesRes = await client.query(`SELECT id, satker, file_kind, batch_number, status, superseded_by_batch_no, file_name, row_count, summary_json, downloaded_by_name, downloaded_at, confirmed_at, updated_at FROM export_batches WHERE satker = $1 ORDER BY downloaded_at ASC, batch_number ASC`, [SATKER_CODE]);
+    const batchItemsRes = await client.query(`SELECT id, batch_id, satker, file_kind, item_key, actor_name, marker_status, content_hash, snapshot_json FROM export_batch_items WHERE satker = $1 ORDER BY id ASC`, [SATKER_CODE]);
+    const logsRes = await client.query(`SELECT id, satker, action_type, summary, actor_name, created_at FROM sync_logs WHERE satker = $1 ORDER BY created_at DESC, id ASC`, [SATKER_CODE]);
+
+    return buildBackupSnapshotPayload({
+      satker: SATKER_CODE,
+      actorName: actor,
+      createdAt,
+      tables: {
+        team_actors: teamActorsRes.rows,
+        source_sync_status: sourceStatusRes.rows,
+        source_files: sourceFilesRes.rows,
+        kbli_decisions: kbliRes.rows,
+        ekstrim_decisions: ekstrimRes.rows,
+        konfirmasi_drafts: konfRes.rows,
+        ipas_drafts: ipasRes.rows,
+        ipas_result_files: ipasResultRes.rows,
+        kbli_decision_history: historyRes.rows,
+        export_batches: batchesRes.rows,
+        export_batch_items: batchItemsRes.rows,
+        sync_logs: logsRes.rows,
+      },
+    });
+  };
+
+  if (clientOverride) {
+    return run(clientOverride);
+  }
+  return withTransaction(run);
+}
+
+/** Restores all Satker 3206 tables atomically inside a transaction from a validated snapshot JSON payload. */
+export async function restoreBackupSnapshotDb({ snapshot, actorName, recordLog = true } = {}, clientOverride = null) {
+  const valid = validateBackupSnapshot(snapshot);
+  if (!clientOverride) {
+    await ensureDbSchema();
+  }
+  const actor = normalizeActorName(actorName);
+
+  const run = async (client) => {
+    const t = valid.tables;
+
+    // Delete child tables before parent tables (export_batch_items -> export_batches)
+    const deleteOrder = [
+      "export_batch_items",
+      "export_batches",
+      "kbli_decision_history",
+      "ipas_result_files",
+      "ipas_drafts",
+      "konfirmasi_drafts",
+      "ekstrim_decisions",
+      "kbli_decisions",
+      "source_files",
+      "source_sync_status",
+      "sync_logs",
+      "team_actors",
+    ];
+    for (const tbl of deleteOrder) {
+      await client.query(`DELETE FROM ${tbl} WHERE satker = $1`, [SATKER_CODE]);
+    }
+
+    for (const r of t.team_actors || []) {
+      await client.query(
+        `INSERT INTO team_actors (name, satker, created_at, last_active_at)
+         VALUES ($1, $2, COALESCE($3::timestamptz, NOW()), COALESCE($4::timestamptz, NOW()))`,
+        [String(r.name), SATKER_CODE, r.created_at || null, r.last_active_at || r.created_at || null]
+      );
+    }
+
+    for (const r of t.source_sync_status || []) {
+      await client.query(
+        `INSERT INTO source_sync_status (slot_key, satker, file_name, file_last_modified, file_sha256, file_size_bytes, row_count, delta_summary, synced_by_name, synced_at)
+         VALUES ($1, $2, $3, $4::timestamptz, $5, $6, $7, $8, $9, COALESCE($10::timestamptz, NOW()))`,
+        [
+          String(r.slot_key),
+          SATKER_CODE,
+          String(r.file_name || ""),
+          r.file_last_modified || null,
+          String(r.file_sha256 || ""),
+          Number(r.file_size_bytes || 0),
+          Number(r.row_count || 0),
+          String(r.delta_summary || ""),
+          String(r.synced_by_name || `Tim ${SATKER_CODE}`),
+          r.synced_at || null,
+        ]
+      );
+    }
+
+    const reparseBySlotMs = {};
+    let totalReparseMs = 0;
+    for (const r of t.source_files || []) {
+      const slotKey = String(r.slot_key);
+      const fileBytes = decodeBackupSourceFileBytes(r);
+      let parsedJson = r.parsed_json;
+      if (parsedJson == null) {
+        const t0 = performance.now();
+        parsedJson = await parseSourceWorkbookBySlot(slotKey, fileBytes, String(r.file_name || ""));
+        const elapsedMs = Math.round(performance.now() - t0);
+        reparseBySlotMs[slotKey] = elapsedMs;
+        totalReparseMs += elapsedMs;
+      }
+      await client.query(
+        `INSERT INTO source_files (slot_key, satker, file_name, file_last_modified, file_bytes, parsed_json, synced_by_name, updated_at)
+         VALUES ($1, $2, $3, $4::timestamptz, $5, $6::jsonb, $7, COALESCE($8::timestamptz, NOW()))`,
+        [
+          slotKey,
+          SATKER_CODE,
+          String(r.file_name || ""),
+          r.file_last_modified || null,
+          fileBytes,
+          JSON.stringify(parsedJson ?? {}),
+          String(r.synced_by_name || `Tim ${SATKER_CODE}`),
+          r.updated_at || null,
+        ]
+      );
+    }
+
+    for (const r of t.kbli_decisions || []) {
+      await client.query(
+        `INSERT INTO kbli_decisions (row_key, satker, assignment_id, index1, status_verifikasi, kategori_final, kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet, updated_by_name, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13::timestamptz, NOW()))`,
+        [
+          String(r.row_key),
+          SATKER_CODE,
+          String(r.assignment_id || ""),
+          String(r.index1 || ""),
+          String(r.status_verifikasi || "Sudah Verifikasi"),
+          String(r.kategori_final || ""),
+          String(r.kbli_final || ""),
+          String(r.remark_code || "#DC_01"),
+          String(r.alasan || ""),
+          r.sync_konfirmasi !== false,
+          String(r.target_sheet || ""),
+          String(r.updated_by_name || `Tim ${SATKER_CODE}`),
+          r.updated_at || null,
+        ]
+      );
+    }
+
+    for (const r of t.ekstrim_decisions || []) {
+      await client.query(
+        `INSERT INTO ekstrim_decisions (row_key, satker, payload, updated_by_name, updated_at)
+         VALUES ($1, $2, $3::jsonb, $4, COALESCE($5::timestamptz, NOW()))`,
+        [
+          String(r.row_key),
+          SATKER_CODE,
+          JSON.stringify(r.payload ?? {}),
+          String(r.updated_by_name || `Tim ${SATKER_CODE}`),
+          r.updated_at || null,
+        ]
+      );
+    }
+
+    for (const r of t.konfirmasi_drafts || []) {
+      await client.query(
+        `INSERT INTO konfirmasi_drafts (id, satker, source, source_key, target_sheet, kab_kota, kecamatan, desa, sls, sub_sls, id_assignment, index_1, code_identity, nama_usaha, ub_umkm, variabel, deskripsi, nilai_usulan, tindak_lanjut, keterangan, kategori, kbli, nilai_asal, updated_by_name, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20, $21, $22, $23::jsonb, $24, COALESCE($25::timestamptz, NOW()))`,
+        [
+          String(r.id),
+          SATKER_CODE,
+          String(r.source || "manual"),
+          String(r.source_key || ""),
+          String(r.target_sheet || ""),
+          String(r.kab_kota || SATKER_NAME),
+          String(r.kecamatan || ""),
+          String(r.desa || ""),
+          String(r.sls || ""),
+          String(r.sub_sls || ""),
+          String(r.id_assignment || ""),
+          String(r.index_1 || ""),
+          String(r.code_identity || ""),
+          String(r.nama_usaha || ""),
+          String(r.ub_umkm || "UMKM"),
+          String(r.variabel || ""),
+          String(r.deskripsi || ""),
+          JSON.stringify(r.nilai_usulan ?? ""),
+          String(r.tindak_lanjut || "Belum"),
+          String(r.keterangan || ""),
+          String(r.kategori || ""),
+          String(r.kbli || ""),
+          r.nilai_asal === undefined || r.nilai_asal === null ? null : JSON.stringify(r.nilai_asal),
+          String(r.updated_by_name || `Tim ${SATKER_CODE}`),
+          r.updated_at || null,
+        ]
+      );
+    }
+
+    for (const r of t.ipas_drafts || []) {
+      await client.query(
+        `INSERT INTO ipas_drafts (id, satker, nama, deskripsi, variabel, rule, created_by_name, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, NOW()))`,
+        [
+          String(r.id),
+          SATKER_CODE,
+          String(r.nama || `Tim ${SATKER_CODE}`),
+          String(r.deskripsi || ""),
+          String(r.variabel || "semua variabel"),
+          String(r.rule || ""),
+          String(r.created_by_name || `Tim ${SATKER_CODE}`),
+          r.created_at || null,
+        ]
+      );
+    }
+
+    for (const r of t.ipas_result_files || []) {
+      await client.query(
+        `INSERT INTO ipas_result_files (id, satker, file_name, file_sha256, row_count, records_json, uploaded_by_name, uploaded_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, COALESCE($8::timestamptz, NOW()))`,
+        [
+          String(r.id),
+          SATKER_CODE,
+          String(r.file_name || ""),
+          String(r.file_sha256 || ""),
+          Number(r.row_count || 0),
+          JSON.stringify(Array.isArray(r.records_json) ? r.records_json : []),
+          String(r.uploaded_by_name || `Tim ${SATKER_CODE}`),
+          r.uploaded_at || null,
+        ]
+      );
+    }
+
+    for (const r of t.kbli_decision_history || []) {
+      await client.query(
+        `INSERT INTO kbli_decision_history (id, satker, row_key, assignment_id, index1, nama_usaha, kbli_awal, kategori_awal, kbli_final, kategori_final, status_verifikasi, alasan, changed_by_name, changed_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::timestamptz, NOW()))`,
+        [
+          String(r.id),
+          SATKER_CODE,
+          String(r.row_key || ""),
+          String(r.assignment_id || ""),
+          String(r.index1 || ""),
+          String(r.nama_usaha || ""),
+          String(r.kbli_awal || ""),
+          String(r.kategori_awal || ""),
+          String(r.kbli_final || ""),
+          String(r.kategori_final || ""),
+          String(r.status_verifikasi || "Sudah Verifikasi"),
+          String(r.alasan || ""),
+          String(r.changed_by_name || `Tim ${SATKER_CODE}`),
+          r.changed_at || null,
+        ]
+      );
+    }
+
+    for (const r of t.export_batches || []) {
+      await client.query(
+        `INSERT INTO export_batches (id, satker, file_kind, batch_number, status, superseded_by_batch_no, file_name, row_count, summary_json, downloaded_by_name, downloaded_at, confirmed_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, COALESCE($11::timestamptz, NOW()), $12::timestamptz, COALESCE($13::timestamptz, NOW()))`,
+        [
+          String(r.id),
+          SATKER_CODE,
+          String(r.file_kind || ""),
+          Number(r.batch_number || 0),
+          String(r.status || "MENUNGGU_DISETOR"),
+          r.superseded_by_batch_no === null || r.superseded_by_batch_no === undefined ? null : Number(r.superseded_by_batch_no),
+          String(r.file_name || ""),
+          Number(r.row_count || 0),
+          JSON.stringify(r.summary_json ?? {}),
+          String(r.downloaded_by_name || `Tim ${SATKER_CODE}`),
+          r.downloaded_at || null,
+          r.confirmed_at || null,
+          r.updated_at || null,
+        ]
+      );
+    }
+
+    for (const r of t.export_batch_items || []) {
+      await client.query(
+        `INSERT INTO export_batch_items (id, batch_id, satker, file_kind, item_key, actor_name, marker_status, content_hash, snapshot_json)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
+        [
+          String(r.id),
+          String(r.batch_id),
+          SATKER_CODE,
+          String(r.file_kind || ""),
+          String(r.item_key || ""),
+          String(r.actor_name || `Tim ${SATKER_CODE}`),
+          String(r.marker_status || "BARU"),
+          String(r.content_hash || ""),
+          JSON.stringify(r.snapshot_json ?? {}),
+        ]
+      );
+    }
+
+    for (const r of t.sync_logs || []) {
+      await client.query(
+        `INSERT INTO sync_logs (id, satker, action_type, summary, actor_name, created_at)
+         VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, NOW()))`,
+        [
+          String(r.id),
+          SATKER_CODE,
+          String(r.action_type || "update"),
+          String(r.summary || ""),
+          String(r.actor_name || `Tim ${SATKER_CODE}`),
+          r.created_at || null,
+        ]
+      );
+    }
+
+    const restoredCounts = summarizeBackupCounts(t);
+
+    if (recordLog) {
+      await appendSyncLog(client, {
+        actionType: "restore_backup",
+        summary: `Pulihkan database dari snapshot (${valid.created_at}): KBLI ${restoredCounts.kbli_decisions}, Konfirmasi ${restoredCounts.konfirmasi_drafts}, IPAS ${restoredCounts.ipas_drafts}, File Sumber ${restoredCounts.source_files}`,
+        actorName: actor,
+      });
+    }
+
+    return {
+      ok: true,
+      satker: SATKER_CODE,
+      snapshot_created_at: valid.created_at,
+      restored_at: new Date().toISOString(),
+      counts: restoredCounts,
+      reparse_timings_ms: {
+        total_ms: totalReparseMs,
+        by_slot: reparseBySlotMs,
+      },
+    };
+  };
+
+  if (clientOverride) {
+    return run(clientOverride);
+  }
+  return withTransaction(run);
+}
+
