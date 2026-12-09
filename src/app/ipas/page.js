@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Download, Edit3, Info, Plus, Trash2, Upload } from "lucide-react";
+import Link from "next/link";
+import { ArrowRight, Download, Edit3, Info, Plus, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
 import { isOwnedByOtherActor } from "@/lib/syncState";
@@ -242,19 +243,27 @@ export default function IpasPage() {
                 <tr>
                   <td colSpan={4} className="px-4 py-6 text-center text-slate-400">
                     <div>Belum ada file Permintaan IPAS yang dimuat.</div>
-                    <label className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700">
-                      <Upload className="h-3.5 w-3.5" /> Upload Permintaan IPAS (.xlsx)
-                      <input
-                        type="file"
-                        accept=".xlsx"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          e.target.value = "";
-                          if (f) loadSingleSlotFile("ipas", f);
-                        }}
-                      />
-                    </label>
+                    <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700">
+                        <Upload className="h-3.5 w-3.5" /> Upload Permintaan IPAS (.xlsx)
+                        <input
+                          type="file"
+                          accept=".xlsx"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = "";
+                            if (f) loadSingleSlotFile("ipas", f);
+                          }}
+                        />
+                      </label>
+                      <Link
+                        href="/data?tab=file"
+                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Kelola di Data &amp; File <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                    </div>
                   </td>
                 </tr>
               ) : (

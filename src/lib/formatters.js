@@ -69,7 +69,10 @@ export function fmtRelativeAge(isoOrMs, nowMs = Date.now()) {
   return days === 1 ? "Kemarin" : `${days} hari lalu`;
 }
 
-/** Determines whether a synced source file is fresh (updated today WIB) or needs checking against SharePoint. */
+/** Ambang batas umur file sumber dianggap usang (>= 3 hari kalender WIB; 1-2 hari belum dianggap usang). */
+export const STALE_FILE_THRESHOLD_DAYS = 3;
+
+/** Determines whether a synced source file is fresh, recent (1-2 days), or stale (>= 3 days WIB). */
 export function getFileFreshness(isoOrMs, nowMs = Date.now()) {
   if (!isoOrMs) {
     return {
@@ -91,8 +94,11 @@ export function getFileFreshness(isoOrMs, nowMs = Date.now()) {
     };
   }
   const ageText = fmtRelativeAge(d, nowMs);
-  const sameWibDay = wibDayKey(d) === wibDayKey(new Date(nowMs));
-  if (sameWibDay) {
+  const dDayMs = new Date(`${wibDayKey(d)}T00:00:00+07:00`).getTime();
+  const nowDayMs = new Date(`${wibDayKey(new Date(nowMs))}T00:00:00+07:00`).getTime();
+  const days = Math.max(0, Math.round((nowDayMs - dDayMs) / 86400000));
+
+  if (days === 0) {
     return {
       state: "fresh",
       label: "Diperbarui Hari Ini",
@@ -101,9 +107,18 @@ export function getFileFreshness(isoOrMs, nowMs = Date.now()) {
       needsAttention: false,
     };
   }
+  if (days < STALE_FILE_THRESHOLD_DAYS) {
+    return {
+      state: "recent",
+      label: ageText,
+      ageText,
+      tone: "slate",
+      needsAttention: false,
+    };
+  }
   return {
     state: "stale",
-    label: `Cek Update (${ageText})`,
+    label: `Perlu Cek (${ageText})`,
     ageText,
     tone: "amber",
     needsAttention: true,

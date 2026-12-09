@@ -637,7 +637,7 @@ export function GuideModal() {
                   <li className="rounded-xl border border-slate-200 p-3">
                     <div className="font-semibold text-slate-900">1. Unduh Rilis File Terbaru</div>
                     <p className="mt-0.5 text-slate-600">
-                      Pada halaman <b>Beranda</b>, klik tombol <b>Unduh</b> pada kartu file yang ingin diperbarui untuk membuka folder OneDrive / Portal SE2026.
+                      Pada halaman <b>Data &amp; File</b>, klik tombol <b>Unduh</b> pada kartu file yang ingin diperbarui untuk membuka folder OneDrive / Portal SE2026.
                     </p>
                   </li>
                   <li className="rounded-xl border border-slate-200 p-3">
@@ -669,10 +669,10 @@ export function GuideModal() {
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={() => navigateTo("/")}
+                    onClick={() => navigateTo("/data?tab=file")}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700"
                   >
-                    Buka Halaman Beranda
+                    Buka Halaman Data &amp; File
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -812,7 +812,7 @@ export function GuideModal() {
                   <li className="rounded-xl border border-slate-200 p-3">
                     <div className="font-semibold text-slate-900">1. Jadwal Cadangan Harian</div>
                     <p className="mt-0.5 text-slate-600">
-                      Unduh tombol <b>Cadangan Snapshot JSON</b> di halaman Beranda minimal <b>1 kali sehari</b> (saat akhir pengerjaan harian) serta setiap kali sebelum mengganti file sumber atau menghapus hasil IPAS.
+                      Unduh tombol <b>Cadangan Snapshot JSON</b> di halaman <b>Data &amp; File</b> minimal <b>1 kali sehari</b> (saat akhir pengerjaan harian) serta setiap kali sebelum mengganti file sumber atau menghapus hasil IPAS.
                     </p>
                   </li>
                   <li className="rounded-xl border border-slate-200 p-3">
@@ -824,7 +824,7 @@ export function GuideModal() {
                   <li className="rounded-xl border border-slate-200 p-3">
                     <div className="font-semibold text-slate-900">3. Cara Pemulihan Database (Web &amp; CLI)</div>
                     <p className="mt-0.5 text-slate-600">
-                      Gunakan tombol <b>Pulihkan dari Cadangan</b> di Beranda (mendukung <code>.json.gz</code> dan <code>.json</code> hingga batas unggah Vercel 4,5 MB terkompresi — aplikasi otomatis mengunduh cadangan kondisi sekarang dan meminta konfirmasi ketik <code>PULIHKAN</code>). Untuk file besar di atas batas Vercel, gunakan skrip CLI{" "}
+                      Gunakan tombol <b>Pulihkan dari Cadangan</b> di halaman <b>Data &amp; File</b> (mendukung <code>.json.gz</code> dan <code>.json</code> hingga batas unggah Vercel 4,5 MB terkompresi — aplikasi otomatis mengunduh cadangan kondisi sekarang dan meminta konfirmasi ketik <code>PULIHKAN</code>). Untuk file besar di atas batas Vercel, gunakan skrip CLI{" "}
                       <code>node scripts/pulihkan-cadangan.mjs &lt;file.json.gz&gt;</code>.
                     </p>
                   </li>
@@ -833,10 +833,10 @@ export function GuideModal() {
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={() => navigateTo("/")}
+                    onClick={() => navigateTo("/data?tab=file#cadangan")}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700"
                   >
-                    Buka Beranda &amp; Cadangan
+                    Buka Data &amp; File (Cadangan)
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>

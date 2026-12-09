@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, CheckCircle2, AlertCircle, Trash2, Upload, Eye, Lock, ChevronDown, ChevronUp, ExternalLink, History, FileSpreadsheet } from "lucide-react";
+import Link from "next/link";
+import { ArrowRight, Download, CheckCircle2, AlertCircle, Trash2, Upload, Eye, Lock, ChevronDown, ChevronUp, ExternalLink, History, FileSpreadsheet } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
 import { SE2026_PORTAL_LINKS, SE2026_SOURCE_URL } from "@/lib/engines/constants";
@@ -202,19 +203,27 @@ export default function ExportPage() {
             </a>{" "}
             lalu unggah di sini agar hasil verifikasi siap diekspor.
           </div>
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
-            <Upload className="h-3.5 w-3.5" /> Upload Konfirmasi Data (.xlsx)
-            <input
-              type="file"
-              accept=".xlsx"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                e.target.value = "";
-                if (f) loadSingleSlotFile("konfirmasi", f);
-              }}
-            />
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
+              <Upload className="h-3.5 w-3.5" /> Upload Konfirmasi Data (.xlsx)
+              <input
+                type="file"
+                accept=".xlsx"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (f) loadSingleSlotFile("konfirmasi", f);
+                }}
+              />
+            </label>
+            <Link
+              href="/data?tab=file"
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-white px-3 py-2 font-semibold text-amber-900 hover:bg-amber-50"
+            >
+              Data &amp; File <ArrowRight className="h-3 w-3" />
+            </Link>
+          </div>
         </div>
       )}
 

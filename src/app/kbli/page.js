@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { ArrowRight, Check, ChevronDown, ChevronUp, Edit3, Eye, Search, Lock, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -587,19 +588,27 @@ export default function KbliPage() {
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
                     <div>Belum ada data KBLI yang dimuat di database.</div>
-                    <label className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700">
-                      Upload File KBLI (3206.xlsx)
-                      <input
-                        type="file"
-                        accept=".xlsx"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          e.target.value = "";
-                          if (f) loadSingleSlotFile("kbli", f);
-                        }}
-                      />
-                    </label>
+                    <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700">
+                        Upload File KBLI (3206.xlsx)
+                        <input
+                          type="file"
+                          accept=".xlsx"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = "";
+                            if (f) loadSingleSlotFile("kbli", f);
+                          }}
+                        />
+                      </label>
+                      <Link
+                        href="/data?tab=file"
+                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Kelola di Data &amp; File <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                    </div>
                   </td>
                 </tr>
               ) : items.length === 0 ? (

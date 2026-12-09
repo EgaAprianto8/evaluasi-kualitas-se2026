@@ -213,9 +213,9 @@ export const INPUT_UPLOAD_GUIDE = [
     portalNav: "01. Tabel Dashboard Data Processing → Usaha",
     portalUrl: SE2026_PORTAL_LINKS.dashboard,
     pattern: "[PUBLIKASI]_1._Sebaran_Usaha_Menurut_Status_Badan_Usaha_*.xlsx",
-    menu: "Beranda",
+    menu: "Data & File → Sebaran Usaha",
     priority: "Opsional",
-    desc: "Tabel publikasi sebaran badan usaha antar wilayah pada halaman Beranda.",
+    desc: "Tabel publikasi sebaran badan usaha antar wilayah pada halaman Data & File.",
   },
 ];
 

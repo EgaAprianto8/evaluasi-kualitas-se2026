@@ -10,6 +10,7 @@ import {
   FileSearch,
   FileSpreadsheet,
   Activity,
+  FolderArchive,
   Eye,
   HelpCircle,
   LogOut,
@@ -24,7 +25,8 @@ import {
 import { useSession } from "@/context/SessionContext";
 import { ActorSelectModal, GuideModal, PreviewModal, SourceConfirmModal } from "@/components/AppModals";
 import ExportWorkflowModal from "@/components/ExportWorkflowModal";
-import { fmtWib } from "@/lib/formatters";
+import { INPUT_UPLOAD_GUIDE } from "@/lib/engines/constants";
+import { getFileFreshness } from "@/lib/formatters";
 
 const NAV_ITEMS = [
   { href: "/", label: "Beranda", icon: LayoutDashboard },
@@ -33,6 +35,7 @@ const NAV_ITEMS = [
   { href: "/ipas", label: "Permintaan Data", icon: FileSearch, countKey: "ipas" },
   { href: "/export", label: "Hasil & Export", icon: FileSpreadsheet, countKey: "export" },
   { href: "/monitor", label: "Monitor Progress", icon: Activity, countKey: "monitor" },
+  { href: "/data", label: "Data & File", icon: FolderArchive, countKey: "data" },
 ];
 
 export default function AppShell({ children }) {
@@ -55,14 +58,21 @@ export default function AppShell({ children }) {
   }
 
   const db = summary?.db_status || {};
-  const lastWork = db.lastDecisionSync;
-  const lastSrc = db.lastSourceSync;
   const kbliReviewed = summary?.kbli?.reviewed_in_session || 0;
   const kbliTotal = summary?.kbli?.total || 0;
   const ntbCount = summary?.ntb?.ntb_minus_count || 0;
   const ipasCount = summary?.ipas?.drafts_count || 0;
   const konfCount = summary?.konfirmasi?.drafts_count || 0;
   const actorCount = summary?.team_actors?.length || 0;
+  const inputsMap = summary?.inputs || {};
+  const sourceStatusMap = db.sourceSyncStatus || {};
+  const staleFilesCount = loading
+    ? 0
+    : INPUT_UPLOAD_GUIDE.filter((guide) => {
+        const info = inputsMap[guide.key] || {};
+        const st = sourceStatusMap[guide.key] || {};
+        return getFileFreshness(info.syncedAt || st.synced_at || null).needsAttention;
+      }).length;
 
   const badgeText = (key) => {
     if (!summary) return null;
@@ -71,6 +81,7 @@ export default function AppShell({ children }) {
     if (key === "ipas") return ipasCount > 0 ? `${ipasCount}` : null;
     if (key === "export") return konfCount > 0 ? `${konfCount}` : null;
     if (key === "monitor") return actorCount > 0 ? `${actorCount}` : null;
+    if (key === "data") return staleFilesCount > 0 ? `${staleFilesCount}` : null;
     return null;
   };
 
@@ -150,7 +161,11 @@ export default function AppShell({ children }) {
                 {b && (
                   <span
                     className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                      active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+                      active
+                        ? "bg-white/20 text-white"
+                        : item.countKey === "data"
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-slate-100 text-slate-600"
                     }`}
                   >
                     {b}
@@ -187,18 +202,14 @@ export default function AppShell({ children }) {
                 Coba sambungkan ulang
               </button>
             </div>
-          ) : lastWork ? (
-            <div className="rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] text-slate-600">
-              <div className="font-semibold text-slate-700">Update Kerja Terakhir</div>
-              <div className="mt-0.5">{fmtWib(lastWork.updated_at)}</div>
-              <div className="text-slate-500">Oleh: {lastWork.actor_name}</div>
-            </div>
           ) : (
-            <div className="text-[11px] text-slate-400">
-              {lastSrc
-                ? `File portal: ${fmtWib(lastSrc.synced_at)}`
-                : "Menunggu aktivitas kerja tim"}
-            </div>
+            <Link
+              href="/monitor?tab=riwayat"
+              onClick={() => setMobileSidebarOpen(false)}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-orange-700"
+            >
+              <span>Lihat Log Tim &amp; Riwayat &rarr;</span>
+            </Link>
           )}
         </div>
       </aside>

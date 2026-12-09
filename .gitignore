@@ -42,6 +42,10 @@ scratch/
 *.xls
 *.csv
 checkpoint_*.json
+3206_SE2026_Snapshot_Cadangan_*.json
+3206_SE2026_Snapshot_Cadangan_*.json.gz
+3206_SE2026_Cadangan_PraPulih_*.json
+3206_SE2026_Cadangan_PraPulih_*.json.gz
 
 # Legacy Python v1 backend (unused in Next.js / Vercel)
 /backend/

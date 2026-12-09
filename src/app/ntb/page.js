@@ -1007,19 +1007,27 @@ export default function NtbEkstrimPage() {
                     <tr>
                       <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
                         <div>Belum ada file Tabulasi NTB per KBLI yang dimuat.</div>
-                        <label className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700">
-                          <Upload className="h-3.5 w-3.5" /> Upload Tabulasi NTB (.xlsx)
-                          <input
-                            type="file"
-                            accept=".xlsx"
-                            className="hidden"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              e.target.value = "";
-                              if (f) loadSingleSlotFile("ntb", f);
-                            }}
-                          />
-                        </label>
+                        <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700">
+                            <Upload className="h-3.5 w-3.5" /> Upload Tabulasi NTB (.xlsx)
+                            <input
+                              type="file"
+                              accept=".xlsx"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = "";
+                                if (f) loadSingleSlotFile("ntb", f);
+                              }}
+                            />
+                          </label>
+                          <Link
+                            href="/data?tab=file"
+                            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Kelola di Data &amp; File <ArrowRight className="h-3.5 w-3.5" />
+                          </Link>
+                        </div>
                       </td>
                     </tr>
                   ) : ntbItems.length === 0 ? (
@@ -1410,19 +1418,27 @@ export default function NtbEkstrimPage() {
           {allEksItems.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white py-10 text-center text-xs text-slate-400">
               <div>Belum ada Data Ekstrim atau hasil tarikan IPAS yang dimuat.</div>
-              <label className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
-                <Upload className="h-3.5 w-3.5" /> Upload Data Ekstrim (.xlsx)
-                <input
-                  type="file"
-                  accept=".xlsx"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = "";
-                    if (f) loadSingleSlotFile("ekstrim", f);
-                  }}
-                />
-              </label>
+              <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700">
+                  <Upload className="h-3.5 w-3.5" /> Upload Data Ekstrim (.xlsx)
+                  <input
+                    type="file"
+                    accept=".xlsx"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) loadSingleSlotFile("ekstrim", f);
+                    }}
+                  />
+                </label>
+                <Link
+                  href="/data?tab=file"
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Kelola di Data &amp; File <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
             </div>
           ) : (
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">

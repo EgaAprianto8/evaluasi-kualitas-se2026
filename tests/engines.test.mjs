@@ -72,7 +72,12 @@ import {
   matchesLogQuickChip,
   normalizeMonitorTab,
 } from "../src/lib/monitorViewHelpers.js";
-import { fmtDraftNilai, fmtRelativeAge, getFileFreshness } from "../src/lib/formatters.js";
+import { fmtDraftNilai, fmtRelativeAge, getFileFreshness, STALE_FILE_THRESHOLD_DAYS } from "../src/lib/formatters.js";
+import {
+  buildHomeRecentLogs,
+  buildHomeTeamProgress,
+  isBackupStaleOrMissing,
+} from "../src/lib/homeViewHelpers.js";
 
 const INPUT_DIR = path.resolve("data/input");
 
@@ -501,8 +506,10 @@ test("Team actor naming, slot validation, and Neon portal delta pruning behave c
 
   assert.equal(getFileFreshness(null, nowRef).state, "missing");
   assert.equal(getFileFreshness("2026-12-07T07:30:00+07:00", nowRef).state, "fresh");
-  assert.equal(getFileFreshness("2026-12-05T15:00:00+07:00", nowRef).state, "stale");
-  assert.equal(getFileFreshness("2026-12-05T15:00:00+07:00", nowRef).needsAttention, true);
+  assert.equal(getFileFreshness("2026-12-05T15:00:00+07:00", nowRef).state, "recent");
+  assert.equal(getFileFreshness("2026-12-05T15:00:00+07:00", nowRef).needsAttention, false);
+  assert.equal(getFileFreshness("2026-12-04T09:00:00+07:00", nowRef).state, "stale");
+  assert.equal(getFileFreshness("2026-12-04T09:00:00+07:00", nowRef).needsAttention, true);
 });
 
 test("Actor ownership locks and Monitor Progress stats aggregate per account & KBLI category", () => {
@@ -2170,4 +2177,82 @@ test("parseSourceWorkbookBySlot is 100% deterministic across repeated parses of 
     }
   }
   assert.ok(testedSlots.size >= 4, `Expected at least 4 local input slots tested, got ${testedSlots.size}`);
+});
+
+test("getFileFreshness marks 0-2 day files as NOT stale and >= 3 day / missing files as needing attention", () => {
+  assert.equal(STALE_FILE_THRESHOLD_DAYS, 3);
+  const nowMs = new Date("2026-12-09T10:00:00+07:00").getTime();
+
+  const d0 = getFileFreshness("2026-12-09T08:00:00+07:00", nowMs);
+  assert.equal(d0.state, "fresh");
+  assert.equal(d0.needsAttention, false);
+
+  const d1 = getFileFreshness("2026-12-08T08:00:00+07:00", nowMs);
+  assert.equal(d1.state, "recent");
+  assert.equal(d1.needsAttention, false);
+
+  const d2 = getFileFreshness("2026-12-07T08:00:00+07:00", nowMs);
+  assert.equal(d2.state, "recent");
+  assert.equal(d2.needsAttention, false);
+
+  const d3 = getFileFreshness("2026-12-06T08:00:00+07:00", nowMs);
+  assert.equal(d3.state, "stale");
+  assert.equal(d3.needsAttention, true);
+
+  const missing = getFileFreshness(null, nowMs);
+  assert.equal(missing.state, "missing");
+  assert.equal(missing.needsAttention, true);
+});
+
+test("Home bottom blocks check backup staleness (>1 day), team progress (hiding system/test), and top-5 grouped logs cleanly", () => {
+  const nowMs = new Date("2026-12-09T10:00:00+07:00").getTime();
+  const freshIso = "2026-12-09T09:00:00+07:00";
+
+  assert.equal(isBackupStaleOrMissing(null, nowMs), true);
+  assert.equal(isBackupStaleOrMissing({ created_at: "2026-12-08T08:00:00+07:00" }, nowMs), true);
+  assert.equal(isBackupStaleOrMissing({ created_at: freshIso }, nowMs), false);
+
+  // Team progress hides both system ("Sync") and test/dummy ("dummy", "uji coba") accounts on Beranda
+  const prog = buildHomeTeamProgress({
+    teamActors: [
+      { name: "ega", last_active_at: freshIso },
+      { name: "diana", last_active_at: "2026-12-09T07:00:00+07:00" },
+      { name: "Sync Bot", last_active_at: freshIso },
+      { name: "dummy", last_active_at: freshIso },
+      { name: "uji coba", last_active_at: freshIso },
+    ],
+    currentActor: "ega",
+    kbliRecords: [
+      { row_key: "r1", kategori_asal: "G" },
+      { row_key: "r2", kategori_asal: "C" },
+      { row_key: "r3", kategori_asal: "I" },
+      { row_key: "r4", kategori_asal: "F" },
+    ],
+    kbliDecisions: {
+      r1: { status_verifikasi: "Sudah Verifikasi", kbli_final: "47111", kategori_final: "G", updated_by_name: "ega", updated_at: freshIso },
+      r2: { status_verifikasi: "Sudah Verifikasi", kbli_final: "10710", kategori_final: "C", updated_by_name: "diana", updated_at: "2026-12-09T07:00:00+07:00" },
+      r3: { status_verifikasi: "Sudah Verifikasi", kbli_final: "56101", kategori_final: "I", updated_by_name: "dummy", updated_at: freshIso },
+      r4: { status_verifikasi: "Sudah Verifikasi", kbli_final: "41011", kategori_final: "F", updated_by_name: "Sync Bot", updated_at: freshIso },
+    },
+    syncLogs: [],
+  });
+  assert.deepEqual(
+    prog.operators.map((o) => o.name),
+    ["ega", "diana"]
+  );
+  assert.equal(prog.checkedKbli, 4);
+  assert.equal(prog.totalKbli, 4);
+
+  // Recent logs merges consecutive identical entries and caps to 5 groups
+  const recent = buildHomeRecentLogs([
+    { id: "l1", action_type: "kbli", actor_name: "ega", summary: "Cek KBLI", created_at: "2026-12-09T09:50:00+07:00" },
+    { id: "l2", action_type: "kbli", actor_name: "ega", summary: "Cek KBLI", created_at: "2026-12-09T09:48:00+07:00" },
+    { id: "l3", action_type: "konfirmasi", actor_name: "diana", summary: "Draft Konfirmasi", created_at: "2026-12-09T09:30:00+07:00" },
+    { id: "l4", action_type: "ipas", actor_name: "ega", summary: "Minta IPAS", created_at: "2026-12-09T09:20:00+07:00" },
+    { id: "l5", action_type: "backup_snapshot", actor_name: "ega", summary: "Backup", created_at: "2026-12-09T09:10:00+07:00" },
+    { id: "l6", action_type: "source_sync", actor_name: "ega", summary: "Upload File", created_at: "2026-12-09T09:00:00+07:00" },
+    { id: "l7", action_type: "ekstrim", actor_name: "diana", summary: "Ekstrim", created_at: "2026-12-09T08:50:00+07:00" },
+  ]);
+  assert.equal(recent.length, 5);
+  assert.equal(recent[0].count, 2);
 });
