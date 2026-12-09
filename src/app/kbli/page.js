@@ -7,7 +7,12 @@ import { useSession } from "@/context/SessionContext";
 import { NTB_RATIO_RANGES } from "@/lib/engines/constants";
 import { formatKbliKonfirmasiDeskripsi, getMasterKbliItem, inferPreferredCategory, searchMasterKbli } from "@/lib/engines/kbliMaster";
 import { fmtRelativeAge, fmtWib, KBLI_ERROR_LABEL, KBLI_TIER_LABEL } from "@/lib/formatters";
-import { countKbliReviewTabs, filterAndSortKbliRows, isOwnedByOtherActor } from "@/lib/syncState";
+import {
+  countKbliDecisionBreakdown,
+  countKbliReviewTabs,
+  filterAndSortKbliRows,
+  isOwnedByOtherActor,
+} from "@/lib/syncState";
 import Badge from "@/components/Badge";
 import Modal from "@/components/Modal";
 import TablePagination from "@/components/TablePagination";
@@ -15,11 +20,16 @@ import TablePagination from "@/components/TablePagination";
 const CATEGORY_LIST = "ABCDEFGHIJKLMNOPQRSTUV".split("");
 
 const REVIEW_TABS = [
-  { key: "PENDING", label: "Belum Dicek", activeCls: "bg-orange-600 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
-  { key: "MY_REVIEWED", label: "Sudah Saya Cek", activeCls: "bg-emerald-600 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
-  { key: "REVIEWED", label: "Sudah Dicek Tim", activeCls: "bg-slate-900 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
-  { key: "CHANGED", label: "Hanya yang Diubah", activeCls: "bg-blue-600 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
+  { key: "PENDING", label: "Belum Diverifikasi", activeCls: "bg-orange-600 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
+  { key: "MY_REVIEWED", label: "Verifikasi Saya", activeCls: "bg-emerald-600 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
+  { key: "REVIEWED", label: "Verifikasi Tim", activeCls: "bg-slate-900 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
   { key: "", label: "Semua", activeCls: "bg-slate-800 text-white shadow-sm", badgeCls: "bg-white/20 text-white" },
+];
+
+const DECISION_FILTERS = [
+  { key: "", label: "Semua Hasil", activeCls: "bg-slate-900 text-white" },
+  { key: "CHANGED", label: "Diubah", activeCls: "bg-blue-600 text-white" },
+  { key: "KEPT", label: "Tetap", activeCls: "bg-teal-600 text-white" },
 ];
 
 export default function KbliPage() {
@@ -36,6 +46,7 @@ export default function KbliPage() {
 
   const [q, setQ] = useState("");
   const [reviewStatus, setReviewStatus] = useState("PENDING");
+  const [decisionFilter, setDecisionFilter] = useState("");
   const [sortMode, setSortMode] = useState("AUTO");
   const [recTier, setRecTier] = useState("");
   const [jenisError, setJenisError] = useState("");
@@ -93,18 +104,24 @@ export default function KbliPage() {
     [baseFiltered, currentActor]
   );
 
+  const decisionCounts = useMemo(
+    () => countKbliDecisionBreakdown(baseFiltered, reviewStatus, currentActor),
+    [baseFiltered, reviewStatus, currentActor]
+  );
+
   const filtered = useMemo(
     () =>
       filterAndSortKbliRows({
         records: baseFiltered,
         reviewStatus,
+        decisionFilter,
         sortMode,
         currentActor,
       }),
-    [baseFiltered, reviewStatus, sortMode, currentActor]
+    [baseFiltered, reviewStatus, decisionFilter, sortMode, currentActor]
   );
 
-  const hiddenByReviewStatusCount = reviewStatus && filtered.length === 0 ? baseFiltered.length : 0;
+  const hiddenByReviewStatusCount = (reviewStatus || decisionFilter) && filtered.length === 0 ? baseFiltered.length : 0;
 
   const total = filtered.length;
   const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
@@ -297,47 +314,85 @@ export default function KbliPage() {
       </div>
 
       <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Status pemeriksaan KBLI">
-            {REVIEW_TABS.map((tab) => {
-              const active = reviewStatus === tab.key;
-              const count = tab.key ? tabCounts[tab.key] || 0 : tabCounts.ALL || 0;
-              return (
-                <button
-                  key={tab.key || "ALL"}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => {
-                    setReviewStatus(tab.key);
-                    setSelectedKeys(new Set());
-                    setPage(1);
-                  }}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                    active
-                      ? tab.activeCls
-                      : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                      active ? tab.badgeCls : "bg-white text-slate-500 border border-slate-200"
+        <div className="space-y-2.5 border-b border-slate-100 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Status verifikasi KBLI">
+              {REVIEW_TABS.map((tab) => {
+                const active = reviewStatus === tab.key;
+                const count = tab.key ? tabCounts[tab.key] || 0 : tabCounts.ALL || 0;
+                return (
+                  <button
+                    key={tab.key || "ALL"}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setReviewStatus(tab.key);
+                      if (tab.key === "PENDING") setDecisionFilter("");
+                      setSelectedKeys(new Set());
+                      setPage(1);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                      active
+                        ? tab.activeCls
+                        : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                     }`}
                   >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
+                    <span>{tab.label}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                        active ? tab.badgeCls : "bg-white text-slate-500 border border-slate-200"
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {(reviewStatus === "MY_REVIEWED" || reviewStatus === "REVIEWED" || Boolean(decisionFilter)) &&
+              sortMode === "AUTO" && (
+                <span className="text-[11px] font-medium text-emerald-700">
+                  Verifikasi terbaru ditampilkan paling atas
+                </span>
+              )}
           </div>
 
-          {(reviewStatus === "MY_REVIEWED" || reviewStatus === "REVIEWED" || reviewStatus === "CHANGED") &&
-            sortMode === "AUTO" && (
-              <span className="text-[11px] font-medium text-emerald-700">
-                Terbaru dikerjakan ditampilkan paling atas
-              </span>
-            )}
+          {reviewStatus !== "PENDING" && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="mr-1 text-[11px] font-medium text-slate-500">Hasil Verifikasi:</span>
+              {DECISION_FILTERS.map((df) => {
+                const active = decisionFilter === df.key;
+                const count = df.key ? decisionCounts[df.key] || 0 : decisionCounts.ALL || 0;
+                return (
+                  <button
+                    key={df.key || "ALL_DECISION"}
+                    type="button"
+                    onClick={() => {
+                      setDecisionFilter(df.key);
+                      setSelectedKeys(new Set());
+                      setPage(1);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                      active
+                        ? df.activeCls
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900"
+                    }`}
+                  >
+                    <span>{df.label}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                        active ? "bg-white/20 text-white" : "bg-white text-slate-500"
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -554,17 +609,18 @@ export default function KbliPage() {
                     {hiddenByReviewStatusCount > 0 && (
                       <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2 text-xs">
                         <span className="text-slate-600">
-                          Ditemukan <b>{hiddenByReviewStatusCount}</b> usaha cocok pada status cek lainnya (Sudah Dicek / Milik Saya / Diubah).
+                          Ditemukan <b>{hiddenByReviewStatusCount}</b> usaha cocok pada status atau hasil verifikasi lainnya.
                         </span>
                         <button
                           type="button"
                           onClick={() => {
                             setReviewStatus("");
+                            setDecisionFilter("");
                             setPage(1);
                           }}
                           className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 font-semibold text-blue-700 hover:bg-blue-100"
                         >
-                          Tampilkan Semua Status
+                          Tampilkan Semua Data
                         </button>
                       </div>
                     )}

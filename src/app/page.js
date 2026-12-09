@@ -371,26 +371,41 @@ export default function HomePage() {
                   )}
                 </div>
 
-                <label
-                  className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                    freshness.needsAttention
-                      ? "bg-orange-600 text-white hover:bg-orange-700"
-                      : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  <Upload className="h-3 w-3" />
-                  {info.exists ? "Perbarui File" : "Upload File"}
-                  <input
-                    type="file"
-                    accept=".xlsx"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = "";
-                      if (f) loadSingleSlotFile(guide.key, f);
-                    }}
-                  />
-                </label>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {guide.portalUrl && (
+                    <a
+                      href={guide.portalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={`Buka ${guide.portalNav} untuk unduh data terbaru`}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      Unduh
+                    </a>
+                  )}
+
+                  <label
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                      freshness.needsAttention
+                        ? "bg-orange-600 text-white hover:bg-orange-700"
+                        : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    <Upload className="h-3 w-3" />
+                    {info.exists ? "Perbarui File" : "Upload File"}
+                    <input
+                      type="file"
+                      accept=".xlsx"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = "";
+                        if (f) loadSingleSlotFile(guide.key, f);
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
             );
           })}

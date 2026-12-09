@@ -136,7 +136,7 @@ function BatchActionsCell({
     }
 
     return (
-      <div className={`inline-flex items-center gap-1 xl:gap-1.5 ${mobile ? "justify-start" : "justify-end"}`}>
+      <div className={`flex flex-wrap items-center gap-1 xl:gap-1.5 ${mobile ? "justify-start" : "justify-end"}`}>
         <button
           type="button"
           disabled={busy}
@@ -158,7 +158,7 @@ function BatchActionsCell({
           onClick={() => onCancel(batch)}
           aria-label={`Batalkan batch #${batch.batch_number}`}
           title="Batalkan batch"
-          className="inline-flex h-7 items-center gap-0.5 whitespace-nowrap rounded-lg px-1.5 text-[10.5px] font-medium text-rose-700 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:opacity-50 xl:px-2 xl:text-[11px]"
+          className="inline-flex h-7 items-center gap-0.5 whitespace-nowrap rounded-lg px-1.5 text-[10.5px] font-medium text-rose-700 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:opacity-50 xl:text-[11px]"
         >
           <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className={mobile ? "" : "hidden xl:inline"}>Batalkan</span>
@@ -340,35 +340,35 @@ export default function ExportHistoryTab() {
             <div className="hidden border-t border-slate-200 md:block">
               <table className="w-full table-fixed border-collapse text-left text-xs">
                 <colgroup>
-                  <col className="w-[8%]" />
-                  <col className="w-[14%]" />
-                  <col className="w-[11%]" />
-                  <col className="w-[20%]" />
-                  <col className="w-[12%]" />
+                  <col className="w-[6%]" />
+                  <col className="w-[15%]" />
+                  <col className="w-[9%]" />
                   <col className="w-[19%]" />
-                  <col className="w-[16%]" />
+                  <col className="w-[10%]" />
+                  <col className="w-[18%]" />
+                  <col className="w-[23%]" />
                 </colgroup>
                 <thead>
                   <tr className="h-10 border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold tracking-normal text-slate-500">
-                    <th scope="col" className="pl-4 pr-3 sm:pl-5">
+                    <th scope="col" className="pl-4 pr-2 sm:pl-5">
                       Batch
                     </th>
-                    <th scope="col" className="px-3">
+                    <th scope="col" className="px-2.5">
                       Jenis File
                     </th>
-                    <th scope="col" className="px-3">
+                    <th scope="col" className="px-2.5">
                       Pengunduh
                     </th>
-                    <th scope="col" className="px-3">
+                    <th scope="col" className="px-2.5">
                       Waktu
                     </th>
-                    <th scope="col" className="px-3">
+                    <th scope="col" className="px-2.5">
                       Status
                     </th>
-                    <th scope="col" className="px-3">
+                    <th scope="col" className="px-2.5">
                       Isi
                     </th>
-                    <th scope="col" className="pl-3 pr-4 text-right sm:pr-5">
+                    <th scope="col" className="pl-2 pr-4 text-right sm:pr-5">
                       Aksi
                     </th>
                   </tr>
@@ -393,14 +393,14 @@ export default function ExportHistoryTab() {
                         className="h-14 transition-colors hover:bg-slate-50/75"
                       >
                         <td
-                          className={`pl-4 pr-3 py-1.5 align-middle font-bold tabular-nums text-slate-900 sm:pl-5 ${
+                          className={`pl-4 pr-2 py-1.5 align-middle font-bold tabular-nums text-slate-900 sm:pl-5 ${
                             isPending ? "border-l-[3px] border-l-amber-400" : "border-l-[3px] border-l-transparent"
                           }`}
                         >
                           #{b.batch_number}
                         </td>
 
-                        <td className="px-3 py-1.5 align-middle">
+                        <td className="px-2.5 py-1.5 align-middle">
                           <div className="truncate text-[11px] font-semibold leading-4 text-slate-900 xl:text-xs">
                             {EXPORT_KIND_LABELS[b.file_kind] || b.file_kind}
                           </div>
@@ -415,13 +415,13 @@ export default function ExportHistoryTab() {
                           </div>
                         </td>
 
-                        <td className="px-3 py-1.5 align-middle">
+                        <td className="px-2.5 py-1.5 align-middle">
                           <div className="truncate font-medium text-slate-700" title={b.downloaded_by_name}>
                             {b.downloaded_by_name}
                           </div>
                         </td>
 
-                        <td className="px-3 py-1.5 align-middle text-[10px] leading-[15px] tabular-nums xl:text-[11px]">
+                        <td className="px-2.5 py-1.5 align-middle text-[10px] leading-[15px] tabular-nums xl:text-[11px]">
                           <div className="flex flex-wrap items-baseline gap-x-1 text-slate-700">
                             <span className="whitespace-nowrap">
                               Unduh: {fmtWibCompact(b.downloaded_at)}
@@ -435,7 +435,7 @@ export default function ExportHistoryTab() {
                           </div>
                         </td>
 
-                        <td className="px-3 py-1.5 align-middle">
+                        <td className="px-2.5 py-1.5 align-middle">
                           <Badge
                             tone={statusMeta.tone}
                             className="whitespace-nowrap !px-1.5 !py-0.5 !text-[10px] xl:!px-2 xl:!text-[10.5px]"
@@ -444,11 +444,11 @@ export default function ExportHistoryTab() {
                           </Badge>
                         </td>
 
-                        <td className="px-3 py-1.5 align-middle">
+                        <td className="px-2.5 py-1.5 align-middle">
                           <IsiSummary rowCount={b.row_count} counts={counts} />
                         </td>
 
-                        <td className="pl-3 pr-4 py-1.5 text-right align-middle sm:pr-5">
+                        <td className="pl-2 pr-4 py-1.5 text-right align-middle sm:pr-5">
                           <BatchActionsCell
                             batch={b}
                             isOwner={isOwner}

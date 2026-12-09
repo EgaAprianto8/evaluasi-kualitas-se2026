@@ -34,6 +34,7 @@ import { createSessionToken, verifyCredentials, verifySessionToken } from "../sr
 import { buildCheckpointPayload, smartMergeCheckpoint } from "../src/lib/engines/checkpointUtils.js";
 import {
   countActiveKbliReviewed,
+  countKbliDecisionBreakdown,
   countKbliReviewTabs,
   filterAndSortKbliRows,
   filterDecisionsAgainstSourceDelta,
@@ -46,6 +47,20 @@ import {
   sortAndFilterTeamActors,
 } from "../src/lib/syncState.js";
 import { buildProgressMonitor } from "../src/lib/monitorStats.js";
+import {
+  buildAccountTableModel,
+  formatCategoryChips,
+  hasActorActivity,
+  isSystemActor,
+  isTestOrDummyActor,
+  sortActorRows,
+} from "../src/lib/monitorAccountTable.js";
+import {
+  groupConsecutiveLogs,
+  isBatchActivityLog,
+  matchesLogQuickChip,
+  normalizeMonitorTab,
+} from "../src/lib/monitorViewHelpers.js";
 import { fmtDraftNilai, fmtRelativeAge, getFileFreshness } from "../src/lib/formatters.js";
 
 const INPUT_DIR = path.resolve("data/input");
@@ -821,7 +836,20 @@ test("KBLI status tab counts and recent-first sorting highlight newest checked i
     MY_REVIEWED: 2,
     REVIEWED: 3,
     CHANGED: 2,
+    KEPT: 1,
   });
+
+  // KEPT tab isolates rows verified as Tetap (unchanged KBLI & kategori)
+  const keptRows = filterAndSortKbliRows({
+    records: rows,
+    reviewStatus: "KEPT",
+    sortMode: "AUTO",
+    currentActor: "Ega",
+  });
+  assert.deepEqual(
+    keptRows.map((r) => r.row_key),
+    ["r2|1"]
+  );
 
   // Auto mode in MY_REVIEWED puts newest Ega check ("r4|1") first even though its excel_row is larger
   const myRecent = filterAndSortKbliRows({
@@ -857,6 +885,36 @@ test("KBLI status tab counts and recent-first sorting highlight newest checked i
   assert.deepEqual(
     teamRecent.map((r) => r.row_key),
     ["r4|1", "r3|1", "r2|1"]
+  );
+
+  // Scoped Diubah / Tetap sub-filter inside MY_REVIEWED and REVIEWED tabs
+  assert.deepEqual(countKbliDecisionBreakdown(rows, "MY_REVIEWED", "Ega"), {
+    ALL: 2,
+    CHANGED: 1,
+    KEPT: 1,
+  });
+  assert.deepEqual(countKbliDecisionBreakdown(rows, "REVIEWED", "Ega"), {
+    ALL: 3,
+    CHANGED: 2,
+    KEPT: 1,
+  });
+  assert.deepEqual(
+    filterAndSortKbliRows({
+      records: rows,
+      reviewStatus: "MY_REVIEWED",
+      decisionFilter: "CHANGED",
+      currentActor: "Ega",
+    }).map((r) => r.row_key),
+    ["r4|1"]
+  );
+  assert.deepEqual(
+    filterAndSortKbliRows({
+      records: rows,
+      reviewStatus: "REVIEWED",
+      decisionFilter: "KEPT",
+      currentActor: "Ega",
+    }).map((r) => r.row_key),
+    ["r2|1"]
   );
 });
 
@@ -1463,4 +1521,258 @@ test("buildEkstrimVariableDeskripsi assigns relevant descriptions per variable a
   assert.doesNotMatch(descAset, /Jumlah pekerja tidak wajar/i);
   assert.match(descAset, /aset/i);
   assert.match(descAset, /Catatan: Konfirmasi pemilik bengkel/);
+});
+
+test("Monitor account table hides internal system & inactive accounts, keeps dummy/test accounts visible, sorts numeric columns, and caps chips", () => {
+  assert.equal(isSystemActor("Sync Portal"), true);
+  assert.equal(isSystemActor("Tim 3206"), true);
+  assert.equal(isSystemActor("dummy-qa"), false);
+  assert.equal(isTestOrDummyActor("dummy-qa"), true);
+  assert.equal(isTestOrDummyActor("Uji Coba"), true);
+  assert.equal(isSystemActor("Ega"), false);
+  assert.equal(isSystemActor("Timothy"), false);
+
+  const actors4 = [
+    {
+      name: "Ega",
+      last_activity_at: "2026-12-09T07:00:00Z",
+      kbli_total: 120,
+      kbli_changed: 30,
+      kbli_kept: 90,
+      konfirmasi_total: 40,
+      konfirmasi_ekstrim: 10,
+      ipas_drafts_count: 3,
+      ipas_uploads_count: 1,
+      source_uploads_count: 2,
+      logs_count: 15,
+      kbli_categories: [
+        { kategori: "G", label: "Perdagangan", count: 60 },
+        { kategori: "C", label: "Industri", count: 30 },
+        { kategori: "I", label: "Akomodasi", count: 20 },
+        { kategori: "S", label: "Jasa Lain", count: 7 },
+        { kategori: "M", label: "Profesional", count: 3 },
+      ],
+    },
+    {
+      name: "Budi",
+      last_activity_at: "2026-12-09T08:00:00Z",
+      kbli_total: 80,
+      kbli_changed: 50,
+      kbli_kept: 30,
+      konfirmasi_total: 55,
+      konfirmasi_ekstrim: 5,
+      ipas_drafts_count: 7,
+      ipas_uploads_count: 2,
+      source_uploads_count: 0,
+      logs_count: 10,
+      kbli_categories: [{ kategori: "G", label: "Perdagangan", count: 80 }],
+    },
+    {
+      name: "Sync Bot",
+      last_activity_at: "2026-12-09T09:00:00Z",
+      kbli_total: 999,
+      kbli_changed: 500,
+      kbli_kept: 499,
+      konfirmasi_total: 999,
+      konfirmasi_ekstrim: 99,
+      ipas_drafts_count: 20,
+      ipas_uploads_count: 5,
+      source_uploads_count: 5,
+      logs_count: 50,
+      kbli_categories: [],
+    },
+    {
+      name: "dummy tester",
+      last_activity_at: "2026-12-09T06:00:00Z",
+      kbli_total: 10,
+      kbli_changed: 4,
+      kbli_kept: 6,
+      konfirmasi_total: 4,
+      konfirmasi_ekstrim: 0,
+      ipas_drafts_count: 1,
+      ipas_uploads_count: 0,
+      source_uploads_count: 0,
+      logs_count: 2,
+      kbli_categories: [],
+    },
+    {
+      name: "Petugas Pasif",
+      last_activity_at: "2026-12-09T09:30:00Z",
+      kbli_total: 0,
+      kbli_changed: 0,
+      kbli_kept: 0,
+      konfirmasi_total: 0,
+      konfirmasi_ekstrim: 0,
+      ipas_drafts_count: 0,
+      ipas_uploads_count: 0,
+      source_uploads_count: 0,
+      logs_count: 0,
+      kbli_categories: [],
+    },
+  ];
+
+  assert.equal(hasActorActivity(actors4[4]), false);
+
+  // Default: system (Sync Bot) & inactive (Petugas Pasif) hidden; dummy/test stays visible until deleted from DB
+  const defaultModel = buildAccountTableModel(actors4);
+  assert.equal(defaultModel.totalVisibleCount, 3);
+  assert.equal(defaultModel.visibleRows.length, 3);
+  assert.deepEqual(
+    defaultModel.visibleRows.map((a) => a.name),
+    ["Budi", "Ega", "dummy tester"]
+  );
+  assert.equal(defaultModel.hiddenSystemCount, 1);
+  assert.equal(defaultModel.hiddenInactiveCount, 1);
+  // Team totals exclude internal system (Sync Bot) & inactive, include currently shown accounts
+  assert.equal(defaultModel.teamTotals.account_count, 3);
+  assert.equal(defaultModel.teamTotals.kbli_total, 210);
+  assert.equal(defaultModel.teamTotals.konfirmasi_total, 99);
+  assert.equal(defaultModel.teamTotals.konfirmasi_ekstrim, 15);
+  assert.equal(defaultModel.visibleRows[2].is_test_actor, true);
+
+  // Category chip cap (max 3 + overflow)
+  const egaChips = formatCategoryChips(actors4[0].kbli_categories, 3);
+  assert.deepEqual(
+    egaChips.visible.map((c) => c.kategori),
+    ["G", "C", "I"]
+  );
+  assert.equal(egaChips.overflowCount, 2);
+
+  // Numeric sorting across 12 accounts
+  const manyActors = Array.from({ length: 12 }, (_, idx) => ({
+    name: `Petugas ${idx + 1}`,
+    last_activity_at: `2026-12-09T0${Math.min(9, idx)}:00:00Z`,
+    kbli_total: (idx + 1) * 10,
+    kbli_changed: 12 - idx,
+    kbli_kept: (idx + 1) * 5,
+    konfirmasi_total: idx * 3,
+    konfirmasi_ekstrim: idx % 4,
+    ipas_drafts_count: 15 - idx,
+    ipas_uploads_count: idx % 3,
+    source_uploads_count: 1,
+    logs_count: idx + 1,
+    kbli_categories: [],
+  }));
+  const manyModel = buildAccountTableModel(manyActors, { sortBy: "kbli_changed", sortDir: "desc" });
+  assert.equal(manyModel.visibleRows.length, 12);
+  assert.equal(manyModel.visibleRows[0].name, "Petugas 1");
+  const sortedUploadAsc = sortActorRows(manyModel.visibleRows, "upload_total", "asc");
+  assert.ok(sortedUploadAsc[0].upload_total <= sortedUploadAsc[sortedUploadAsc.length - 1].upload_total);
+});
+
+test("Monitor tabs normalize query params, match quick activity chips, and group consecutive logs within 5 minutes", () => {
+  assert.equal(normalizeMonitorTab(null), "akun");
+  assert.equal(normalizeMonitorTab(""), "akun");
+  assert.equal(normalizeMonitorTab("unknown"), "akun");
+  assert.equal(normalizeMonitorTab("akun"), "akun");
+  assert.equal(normalizeMonitorTab("kategori"), "kategori");
+  assert.equal(normalizeMonitorTab("RIWAYAT"), "riwayat");
+
+  const logs = [
+    { id: "1", action_type: "kbli", actor_name: "Ega", summary: "Simpan 1 keputusan KBLI", created_at: "2026-12-09T08:04:00Z" },
+    { id: "2", action_type: "kbli", actor_name: "ega", summary: "Simpan 1 keputusan KBLI", created_at: "2026-12-09T08:02:00Z" },
+    { id: "3", action_type: "kbli", actor_name: "Ega", summary: "Simpan 1 keputusan KBLI", created_at: "2026-12-09T08:00:00Z" },
+    // Same type & actor & summary, but > 5 min gap from 08:00 -> separate group
+    { id: "4", action_type: "kbli", actor_name: "Ega", summary: "Simpan 1 keputusan KBLI", created_at: "2026-12-09T07:54:00Z" },
+    { id: "5", action_type: "konfirmasi", actor_name: "Budi", summary: "Unduh Setor Konfirmasi Data Batch #1 (5 baris)", created_at: "2026-12-09T07:50:00Z" },
+    { id: "6", action_type: "source_sync", actor_name: "Ega", summary: "Upload KBLI: 3206.xlsx", created_at: "2026-12-09T07:45:00Z" },
+    { id: "7", action_type: "ipas_result", actor_name: "Budi", summary: "Upload Hasil IPAS: hasil.xlsx", created_at: "2026-12-09T07:40:00Z" },
+    { id: "8", action_type: "ipas", actor_name: "Budi", summary: "Tambah permintaan IPAS: Cek 47111", created_at: "2026-12-09T07:35:00Z" },
+    { id: "9", action_type: "ekstrim", actor_name: "Ega", summary: "Simpan penyesuaian data ekstrim (ID1|1)", created_at: "2026-12-09T07:30:00Z" },
+  ];
+
+  // Consecutive identical logs < 5 minutes collapse cleanly into x3
+  const grouped = groupConsecutiveLogs(logs);
+  assert.equal(grouped[0].count, 3);
+  assert.equal(grouped[0].items.length, 3);
+  assert.equal(grouped[1].count, 1);
+  assert.equal(grouped.length, 7);
+
+  // Quick activity chips classify KBLI, Konfirmasi, IPAS, Unduh/Batch, and Upload distinctly
+  assert.equal(isBatchActivityLog(logs[4]), true);
+  assert.equal(matchesLogQuickChip(logs[0], "kbli"), true);
+  assert.equal(matchesLogQuickChip(logs[4], "kbli"), false);
+  assert.equal(matchesLogQuickChip(logs[4], "konfirmasi"), false);
+  assert.equal(matchesLogQuickChip(logs[4], "batch"), true);
+  assert.equal(matchesLogQuickChip(logs[8], "konfirmasi"), true);
+  assert.equal(matchesLogQuickChip(logs[7], "ipas"), true);
+  assert.equal(matchesLogQuickChip(logs[6], "upload"), true);
+  assert.equal(matchesLogQuickChip(logs[5], "upload"), true);
+});
+
+test("Konfirmasi Excel export normalizes messy template rows across all 9 PJK sheets (N4-N5 alignment, B6/E6 fills, I,J #,##0, B,D,E #REF!, col B width)", async () => {
+  const konfPath = path.join(INPUT_DIR, "3206_Konfirmasi_Data.xlsx");
+  if (!fs.existsSync(konfPath)) return;
+
+  const srcBuf = fs.readFileSync(konfPath);
+  const pjkTargetSheets = [
+    "A",
+    "B,D,E",
+    "C",
+    "F",
+    "I,J,K,L,S,T(95)",
+    "G,H",
+    "V",
+    "M,N,O,Q, R(86,88906-88907)",
+    "R(87,88101-88905),T(94)",
+  ];
+  const drafts = pjkTargetSheets.flatMap((sn, sIdx) =>
+    Array.from({ length: 5 }, (_, idx) => ({
+      id: `fmt-${sIdx}-${idx}`,
+      source: "kbli",
+      id_assignment: `AID-FMT-${sIdx}-${idx + 1}`,
+      index_1: "1",
+      nama_usaha: `TOKO TEST ${sIdx}-${idx + 1}`,
+      kab_kota: "Kabupaten Tasikmalaya",
+      kecamatan: "SINGAPARNA",
+      desa: "SINGAPARNA",
+      sls: "001",
+      sub_sls: "00",
+      ub_umkm: "UMKM",
+      variabel: "[Blok I] R9g. Kode KBLI 5 digit",
+      deskripsi: "Perbaikan KBLI",
+      nilai_usulan: "47111",
+      target_sheet: sn,
+      tindak_lanjut: "Belum",
+    }))
+  );
+
+  const out = await exportKonfirmasiBuffer(srcBuf, drafts, new Set(), new Set(), { mode: "PLAIN" });
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(out.buffer);
+
+  for (const sn of pjkTargetSheets) {
+    const ws = wb.getWorksheet(sn);
+    assert.ok(ws, `Sheet ${sn} must exist`);
+    assert.ok(ws.getColumn(2).width >= 23, `${sn} col B width >= 23`);
+
+    // Verify no broken #REF! or stray P/Q validations remain anywhere
+    const dvEntries = Object.entries(ws.dataValidations?.model || {});
+    assert.equal(
+      dvEntries.some(([k, v]) => /^[PQ]/.test(k) || JSON.stringify(v.formulae).includes("#REF!")),
+      false,
+      `${sn} must not have #REF! or stray P/Q dataValidations`
+    );
+
+    // Verify clean conditional formatting ranges
+    assert.equal(ws.conditionalFormattings.length, 2, `${sn} must have exactly 2 clean CF blocks`);
+
+    // Verify rows 3..12 styling, alignment, fills, font, numFmt, and Col A formula
+    for (let r = 3; r <= 12; r += 1) {
+      assert.equal(ws.getCell(r, 1).value?.formula, `IF(COUNTA(B${r}:P${r})=0,"",ROW()-2)`);
+      assert.equal(ws.getCell(r, 1).value?.sharedFormula, undefined);
+      assert.equal(ws.getCell(r, 14).alignment?.horizontal, "left", `${sn} N${r} left aligned`);
+      assert.equal(ws.getCell(r, 14).alignment?.wrapText, true);
+      assert.equal(ws.getCell(r, 2).fill?.pattern, "none", `${sn} B${r} no stray fill`);
+      assert.equal(ws.getCell(r, 2).alignment?.horizontal, "left");
+      assert.equal(ws.getCell(r, 2).alignment?.wrapText, true);
+      assert.equal(ws.getCell(r, 2).numFmt, "@", `${sn} B${r} text format (no #,##0)`);
+      assert.equal(ws.getCell(r, 2).font?.name, "Arial");
+      assert.equal(ws.getCell(r, 2).font?.size, 10);
+      assert.equal(ws.getCell(r, 5).fill?.pattern, "none", `${sn} E${r} no stray fill`);
+      assert.equal(ws.getCell(r, 5).alignment?.horizontal, "center", `${sn} E${r} centered`);
+      assert.equal(ws.getCell(r, 5).font?.name, "Arial");
+      assert.equal(ws.getCell(r, 11).fill?.fgColor?.argb, "FFEAF2FA");
+    }
+  }
 });

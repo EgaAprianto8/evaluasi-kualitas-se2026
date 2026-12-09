@@ -233,7 +233,7 @@ export function removeDraftFromLocalState({
 
 /** Counts rows per review-status tab from a pre-filtered KBLI record list. */
 export function countKbliReviewTabs(records = [], currentActor = "") {
-  const counts = { ALL: 0, PENDING: 0, MY_REVIEWED: 0, REVIEWED: 0, CHANGED: 0 };
+  const counts = { ALL: 0, PENDING: 0, MY_REVIEWED: 0, REVIEWED: 0, CHANGED: 0, KEPT: 0 };
   for (const r of records || []) {
     counts.ALL += 1;
     const dec = r?.decision;
@@ -247,33 +247,73 @@ export function countKbliReviewTabs(records = [], currentActor = "") {
     }
     if (dec.kbli_final !== r.kbli_asal || dec.kategori_final !== r.kategori_asal) {
       counts.CHANGED += 1;
+    } else {
+      counts.KEPT += 1;
     }
   }
   return counts;
 }
 
-/** Filters KBLI rows by review tab and sorts recently reviewed rows first when inspecting completed work. */
+function matchesKbliReviewTab(r, reviewStatus, currentActor) {
+  if (!reviewStatus) return true;
+  const dec = r?.decision;
+  if (reviewStatus === "PENDING") return !dec;
+  if (reviewStatus === "REVIEWED") return Boolean(dec);
+  if (reviewStatus === "MY_REVIEWED") {
+    return Boolean(dec && !isOwnedByOtherActor(dec.updated_by_name, currentActor));
+  }
+  if (reviewStatus === "CHANGED") {
+    return Boolean(dec && (dec.kbli_final !== r.kbli_asal || dec.kategori_final !== r.kategori_asal));
+  }
+  if (reviewStatus === "KEPT") {
+    return Boolean(dec && dec.kbli_final === r.kbli_asal && dec.kategori_final === r.kategori_asal);
+  }
+  return true;
+}
+
+/** Counts Diubah vs Tetap outcomes within the active verification tab (e.g. Verifikasi Saya / Tim). */
+export function countKbliDecisionBreakdown(records = [], reviewStatus = "MY_REVIEWED", currentActor = "") {
+  const counts = { ALL: 0, CHANGED: 0, KEPT: 0 };
+  for (const r of records || []) {
+    if (!matchesKbliReviewTab(r, reviewStatus, currentActor)) continue;
+    counts.ALL += 1;
+    const dec = r?.decision;
+    if (!dec) continue;
+    if (dec.kbli_final !== r.kbli_asal || dec.kategori_final !== r.kategori_asal) {
+      counts.CHANGED += 1;
+    } else {
+      counts.KEPT += 1;
+    }
+  }
+  return counts;
+}
+
+/** Filters KBLI rows by review tab + outcome sub-filter and sorts recently reviewed rows first. */
 export function filterAndSortKbliRows({
   records = [],
   reviewStatus = "PENDING",
+  decisionFilter = "",
   sortMode = "AUTO",
   currentActor = "",
 }) {
   const list = (records || []).filter((r) => {
-    if (!reviewStatus) return true;
-    const dec = r?.decision;
-    if (reviewStatus === "PENDING") return !dec;
-    if (reviewStatus === "REVIEWED") return Boolean(dec);
-    if (reviewStatus === "MY_REVIEWED") {
-      return Boolean(dec && !isOwnedByOtherActor(dec.updated_by_name, currentActor));
-    }
-    if (reviewStatus === "CHANGED") {
-      return Boolean(dec && (dec.kbli_final !== r.kbli_asal || dec.kategori_final !== r.kategori_asal));
+    if (!matchesKbliReviewTab(r, reviewStatus, currentActor)) return false;
+    if (decisionFilter) {
+      const dec = r?.decision;
+      if (!dec) return false;
+      const isChanged = dec.kbli_final !== r.kbli_asal || dec.kategori_final !== r.kategori_asal;
+      if (decisionFilter === "CHANGED" && !isChanged) return false;
+      if (decisionFilter === "KEPT" && isChanged) return false;
     }
     return true;
   });
 
-  const isReviewedTab = reviewStatus === "MY_REVIEWED" || reviewStatus === "REVIEWED" || reviewStatus === "CHANGED";
+  const isReviewedTab =
+    reviewStatus === "MY_REVIEWED" ||
+    reviewStatus === "REVIEWED" ||
+    reviewStatus === "CHANGED" ||
+    reviewStatus === "KEPT" ||
+    Boolean(decisionFilter);
   const effectiveSort = sortMode === "AUTO" ? (isReviewedTab ? "RECENT_FIRST" : "EXCEL") : sortMode;
 
   if (effectiveSort === "RECENT_FIRST") {

@@ -1,7 +1,23 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, AlertCircle, UserCheck, UserPlus, Trash2, Check, Edit3, Search } from "lucide-react";
+import { useRouter } from "next/navigation";
+import {
+  CheckCircle2,
+  AlertCircle,
+  UserCheck,
+  UserPlus,
+  Trash2,
+  Check,
+  Edit3,
+  Search,
+  ArrowLeft,
+  ArrowRight,
+  ChevronRight,
+  ClipboardCheck,
+  DatabaseBackup,
+  Send,
+} from "lucide-react";
 import { toast } from "sonner";
 import Modal from "@/components/Modal";
 import Badge from "@/components/Badge";
@@ -459,62 +475,318 @@ export function ActorSelectModal() {
   );
 }
 
+const GUIDE_TOPICS = [
+  {
+    key: "update",
+    number: "01",
+    title: "Pembaruan Data Sumber",
+    summary: "Unduh rilis terbaru dari OneDrive/Portal dan perbarui basis data tim.",
+    icon: DatabaseBackup,
+  },
+  {
+    key: "work",
+    number: "02",
+    title: "Pemeriksaan Data",
+    summary: "Kerjakan verifikasi KBLI, penyesuaian data ekstrim, dan usulan IPAS.",
+    icon: ClipboardCheck,
+  },
+  {
+    key: "submit",
+    number: "03",
+    title: "Penyetoran Data",
+    summary: "Unduh file setor (.xlsx), kirim ke folder tujuan, dan konfirmasi batch.",
+    icon: Send,
+  },
+];
+
+const REMARK_CODES = [
+  { code: "#DC_00", text: "Data sesuai kondisi lapangan, tidak berubah" },
+  { code: "#DC_01", text: "Kesalahan konsep atau entri kuesioner" },
+  { code: "#DC_02", text: "Hasil konfirmasi atau kunjungan ulang responden" },
+  { code: "#DC_03", text: "Bersumber dari survei rutin atau administrasi" },
+  { code: "#DC_04", text: "Informasi lain di luar kriteria di atas" },
+];
+
 export function GuideModal() {
-  const { guideOpen, setGuideOpen, summary, loadSingleSlotFile } = useSession();
+  const router = useRouter();
+  const { guideOpen, setGuideOpen, summary, actorName, setActorModalOpen, loadSingleSlotFile } = useSession();
+  const [topic, setTopic] = useState(null);
+  const [showFilesInGuide, setShowFilesInGuide] = useState(false);
+  const [showRemarks, setShowRemarks] = useState(false);
+
+  useEffect(() => {
+    if (guideOpen) {
+      setTopic(null);
+      setShowFilesInGuide(false);
+      setShowRemarks(false);
+    }
+  }, [guideOpen]);
+
+  const navigateTo = (href) => {
+    setGuideOpen(false);
+    router.push(href);
+  };
+
+  const activeMeta = GUIDE_TOPICS.find((t) => t.key === topic) || null;
 
   return (
     <Modal
       open={guideOpen}
       onClose={() => setGuideOpen(false)}
-      title="Panduan Singkat Penggunaan"
-      subtitle="Daftar file sumber & alur kerja tim pemeriksaan kualitas data Sensus Ekonomi 2026."
+      title={activeMeta ? activeMeta.title : "Panduan Penggunaan Aplikasi"}
+      subtitle={
+        activeMeta
+          ? activeMeta.summary
+          : "Pilih tahapan kerja di bawah untuk melihat langkah penggunaan aplikasi."
+      }
       maxWidth="max-w-2xl"
     >
-      <div className="space-y-4 text-sm text-slate-700">
-        <div className="space-y-2 rounded-xl border border-orange-200/70 bg-orange-50/40 p-3.5">
-          <div className="text-xs font-bold uppercase tracking-wide text-orange-800">
-            Daftar File dari Peningkatan Kualitas Data SE2026
-          </div>
-          <UploadGuideList inputsStatus={summary?.inputs} compact onUploadSlot={loadSingleSlotFile} />
-        </div>
+      <div className="space-y-4 text-xs text-slate-700">
+        {!topic ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5">
+              <div>
+                <span className="text-slate-500">Pemegang akun aktif: </span>
+                <span className="font-semibold text-slate-900">{actorName || "Belum dipilih"}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setGuideOpen(false);
+                  setActorModalOpen(true);
+                }}
+                className="font-semibold text-orange-700 hover:underline"
+              >
+                {actorName ? "Ganti Akun" : "Pilih Akun"}
+              </button>
+            </div>
 
-        <div className="space-y-2">
-          <div className="rounded-xl border border-slate-200 p-3">
-            <div className="font-semibold text-slate-900">1. Pilih Pemegang Akun &amp; Cek Update File</div>
-            <p className="mt-0.5 text-xs text-slate-600">
-              Pilih atau tambahkan nama Anda pada menu Pemegang Akun. Periksa status pembaruan file di Beranda — bila ada rilis terbaru di portal SE2026, klik <b>Perbarui File</b> pada baris terkait.
-            </p>
-          </div>
-          <div className="rounded-xl border border-slate-200 p-3">
-            <div className="font-semibold text-slate-900">2. Cek KBLI</div>
-            <p className="mt-0.5 text-xs text-slate-600">
-              Cocokkan kode KBLI dengan kegiatan &amp; produk usaha. Centang baris yang tepat atau ubah satu per satu; baris yang KBLI-nya berubah otomatis masuk ke Konfirmasi Data dengan uraian Perbaikan KBLI beserta rincian kategorinya.
-            </p>
-          </div>
-          <div className="rounded-xl border border-slate-200 p-3">
-            <div className="font-semibold text-slate-900">3. Nilai Minus (Rekap KBLI) &amp; Data Per Usaha (Ekstrim / IPAS)</div>
-            <p className="mt-0.5 text-xs text-slate-600">
-              Cek KBLI dengan total NTB minus untuk dimintakan daftar usahanya ke Provinsi lewat Permintaan IPAS, lalu periksa saran angka perbaikan per individu usaha pada file Data Ekstrim atau balasan IPAS.
-            </p>
-          </div>
-          <div className="rounded-xl border border-slate-200 p-3">
-            <div className="font-semibold text-slate-900">4. Permintaan Data (IPAS) &amp; Export</div>
-            <p className="mt-0.5 text-xs text-slate-600">
-              Setiap keputusan tersimpan otomatis ke database tim dan langsung siap diunduh menjadi file Excel resmi per sheet sektor.
-            </p>
-          </div>
-        </div>
+            <div className="grid grid-cols-1 gap-2.5">
+              {GUIDE_TOPICS.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setTopic(item.key)}
+                    className="group flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-left transition hover:border-orange-400 hover:bg-orange-50/40"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-orange-50 text-orange-600 transition group-hover:bg-orange-600 group-hover:text-white">
+                        <Icon className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-[11px] font-bold text-orange-600">{item.number}</span>
+                          <span className="text-sm font-bold text-slate-900">{item.title}</span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-500">{item.summary}</p>
+                      </div>
+                    </div>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-orange-600" />
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <button
+                type="button"
+                onClick={() => setTopic(null)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Semua Pilihan
+              </button>
 
-        <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
-          <div className="mb-1.5 font-semibold text-slate-800">Kode Catatan (Remark):</div>
-          <ul className="space-y-1">
-            <li><span className="font-mono font-semibold text-slate-900">#DC_00</span> — Data sesuai lapangan, tidak berubah</li>
-            <li><span className="font-mono font-semibold text-slate-900">#DC_01</span> — Salah paham konsep / salah entri kuesioner</li>
-            <li><span className="font-mono font-semibold text-slate-900">#DC_02</span> — Hasil konfirmasi / kunjungan ulang responden</li>
-            <li><span className="font-mono font-semibold text-slate-900">#DC_03</span> — Data survei rutin / administrasi</li>
-            <li><span className="font-mono font-semibold text-slate-900">#DC_04</span> — Informasi lain di luar kriteria di atas</li>
-          </ul>
-        </div>
+              <div className="flex flex-wrap gap-1.5">
+                {GUIDE_TOPICS.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setTopic(item.key)}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                      topic === item.key
+                        ? "bg-orange-600 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {item.number}. {item.title.replace(" Data", "")}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {topic === "update" && (
+              <div className="space-y-3">
+                <ol className="space-y-2">
+                  <li className="rounded-xl border border-slate-200 p-3">
+                    <div className="font-semibold text-slate-900">1. Unduh Rilis File Terbaru</div>
+                    <p className="mt-0.5 text-slate-600">
+                      Pada halaman <b>Beranda</b>, klik tombol <b>Unduh</b> pada kartu file yang ingin diperbarui untuk membuka folder OneDrive / Portal SE2026.
+                    </p>
+                  </li>
+                  <li className="rounded-xl border border-slate-200 p-3">
+                    <div className="font-semibold text-slate-900">2. Unggah File ke Basis Data Tim</div>
+                    <p className="mt-0.5 text-slate-600">
+                      Klik <b>Perbarui File</b> dan pilih file <code>.xlsx</code> terbaru. Data tim akan tersinkronisasi otomatis tanpa menghapus hasil pemeriksaan sebelumnya.
+                    </p>
+                  </li>
+                </ol>
+
+                <div className="rounded-xl border border-orange-200/70 bg-orange-50/40 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-orange-900">Daftar File Sumber SE2026</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowFilesInGuide((v) => !v)}
+                      className="font-semibold text-orange-700 hover:underline"
+                    >
+                      {showFilesInGuide ? "Sembunyikan Daftar" : "Buka & Unggah File di Sini"}
+                    </button>
+                  </div>
+                  {showFilesInGuide && (
+                    <div className="mt-2.5">
+                      <UploadGuideList inputsStatus={summary?.inputs} compact onUploadSlot={loadSingleSlotFile} />
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => navigateTo("/")}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700"
+                  >
+                    Buka Halaman Beranda
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {topic === "work" && (
+              <div className="space-y-3">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 p-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-slate-900">1. Cek KBLI</div>
+                      <p className="mt-0.5 text-slate-600">
+                        Periksa kesesuaian kode KBLI, pilih <b>Tetap</b> atau <b>Ubah</b>. Perubahan otomatis masuk antrean Konfirmasi Data.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigateTo("/kbli")}
+                      className="shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:border-orange-300 hover:text-orange-700"
+                    >
+                      Buka Menu →
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 p-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-slate-900">2. Minus &amp; Ekstrim</div>
+                      <p className="mt-0.5 text-slate-600">
+                        Pantau KBLI dengan NTB minus dan validasi usulan perbaikan variabel usaha pada data ekstrim maupun hasil IPAS.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigateTo("/ntb")}
+                      className="shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:border-orange-300 hover:text-orange-700"
+                    >
+                      Buka Menu →
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 p-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-slate-900">3. Permintaan Data (IPAS)</div>
+                      <p className="mt-0.5 text-slate-600">
+                        Ajukan permintaan rincian usaha ke Provinsi untuk KBLI minus dan unggah file balasan IPAS saat tersedia.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigateTo("/ipas")}
+                      className="shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:border-orange-300 hover:text-orange-700"
+                    >
+                      Buka Menu →
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800">Referensi Kode Catatan (#DC_00 – #DC_04)</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowRemarks((v) => !v)}
+                      className="font-semibold text-orange-700 hover:underline"
+                    >
+                      {showRemarks ? "Tutup" : "Lihat Daftar Kode"}
+                    </button>
+                  </div>
+                  {showRemarks && (
+                    <ul className="mt-2 space-y-1 border-t border-slate-200 pt-2 text-slate-600">
+                      {REMARK_CODES.map((r) => (
+                        <li key={r.code}>
+                          <span className="font-mono font-semibold text-slate-900">{r.code}</span> — {r.text}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {topic === "submit" && (
+              <div className="space-y-3">
+                <ol className="space-y-2">
+                  <li className="rounded-xl border border-slate-200 p-3">
+                    <div className="font-semibold text-slate-900">1. Pilih Mode Unduhan</div>
+                    <p className="mt-0.5 text-slate-600">
+                      Gunakan mode <b>CEK</b> untuk pemeriksaan internal, atau mode <b>SETOR</b> saat file siap dikirim ke Provinsi pada menu <b>Hasil &amp; Export</b>.
+                    </p>
+                  </li>
+                  <li className="rounded-xl border border-slate-200 p-3">
+                    <div className="font-semibold text-slate-900">2. Kirim File ke Folder OneDrive</div>
+                    <p className="mt-0.5 text-slate-600">
+                      Unggah file <code>.xlsx</code> hasil unduhan ke folder tujuan (Template Konfirmasi Data, Cek KBLI Kako, atau Usulan Eksplorasi IPAS).
+                    </p>
+                  </li>
+                  <li className="rounded-xl border border-slate-200 p-3">
+                    <div className="font-semibold text-slate-900">3. Konfirmasi Status Setor</div>
+                    <p className="mt-0.5 text-slate-600">
+                      Klik <b>Konfirmasi Disetor</b> pada riwayat batch setelah file berhasil diunggah agar tidak tercampur dengan usulan baru berikutnya.
+                    </p>
+                  </li>
+                </ol>
+
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigateTo("/monitor")}
+                    className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Lihat Monitor Progress
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo("/export")}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-2 font-semibold text-white hover:bg-orange-700"
+                  >
+                    Buka Hasil &amp; Export
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
       </div>
     </Modal>
   );

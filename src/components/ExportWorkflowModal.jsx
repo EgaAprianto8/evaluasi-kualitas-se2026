@@ -36,10 +36,12 @@ export default function ExportWorkflowModal() {
 
   const subtitle =
     stage === "CHOOSE_MODE"
-      ? "Wajib pilih tujuan unduhan sebelum file dibuat (tidak dapat ditutup tanpa memilih)."
+      ? "Pilih tujuan unduhan sebelum file dibuat, atau tutup untuk kembali."
       : stage === "DUPLICATE_WARN"
         ? "Masih ada batch yang menunggu konfirmasi setor pada jenis file yang sama."
         : "Portal Provinsi sudah dibuka di tab baru. Setelah selesai mengunggah, konfirmasi status batch di sini.";
+
+  const canDismiss = stage !== "CONFIRM_PANEL" && !busy;
 
   const newerPending =
     stage === "CONFIRM_PANEL" && createdBatch
@@ -57,7 +59,16 @@ export default function ExportWorkflowModal() {
   };
 
   return (
-    <Modal open={true} dismissible={false} title={title} subtitle={subtitle} maxWidth="max-w-lg">
+    <Modal
+      open={true}
+      dismissible={canDismiss}
+      onClose={() => {
+        if (canDismiss) deferExportBatchPanel();
+      }}
+      title={title}
+      subtitle={subtitle}
+      maxWidth="max-w-lg"
+    >
       {stage === "CHOOSE_MODE" && (
         <div className="space-y-4 text-xs text-slate-700">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -96,6 +107,17 @@ export default function ExportWorkflowModal() {
               <span className="inline-flex items-center gap-1 rounded-lg bg-orange-600 px-3 py-1.5 text-[11px] font-semibold text-white">
                 <Download className="h-3 w-3" /> Buat Batch &amp; Setor
               </span>
+            </button>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={deferExportBatchPanel}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Batal / Kembali
             </button>
           </div>
         </div>

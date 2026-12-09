@@ -139,12 +139,12 @@ export const EXPORT_BATCH_STATUS_LABELS = {
 export const SE2026_PORTAL_LINKS = {
   panduan: "https://s.bps.go.id/32_KualitasSE2026/i/204",
   dashboard: "https://s.bps.go.id/32_KualitasSE2026/i/76",
-  kbli: "https://s.bps.go.id/32_KualitasSE2026/i/73",
+  kbli: "https://license365bps-my.sharepoint.com/personal/diana_fitrisia_license365bps_onmicrosoft_com/_layouts/15/onedrive.aspx?id=%2Fpersonal%2Fdiana%5Ffitrisia%5Flicense365bps%5Fonmicrosoft%5Fcom%2FDocuments%2F1%2E%20SE2026%2FCek%20IPAS%2F00%2E%20Cek%20KBLI%20Kako&ga=1",
   ekstrim: "https://s.bps.go.id/32_KualitasSE2026/i/187",
   ntb: "https://s.bps.go.id/32_KualitasSE2026/i/75",
   sosialEkonomi: "https://s.bps.go.id/32_KualitasSE2026/i/205",
-  konfirmasi: "https://s.bps.go.id/32_KualitasSE2026/i/129",
-  ipas: "https://s.bps.go.id/32_KualitasSE2026/i/189",
+  konfirmasi: "https://license365bps-my.sharepoint.com/personal/diana_fitrisia_license365bps_onmicrosoft_com/_layouts/15/onedrive.aspx?id=%2Fpersonal%2Fdiana%5Ffitrisia%5Flicense365bps%5Fonmicrosoft%5Fcom%2FDocuments%2F1%2E%20SE2026%2FCek%20IPAS%2F02%2E%20Template%20Konfirmasi%20data&ga=1",
+  ipas: "https://license365bps-my.sharepoint.com/personal/diana_fitrisia_license365bps_onmicrosoft_com/_layouts/15/onedrive.aspx?id=%2Fpersonal%2Fdiana%5Ffitrisia%5Flicense365bps%5Fonmicrosoft%5Fcom%2FDocuments%2F1%2E%20SE2026%2FCek%20IPAS%2F04%2E%20Usulan%20Eksplorasi%20Ipas&ga=1",
 };
 
 export const INPUT_SLOT_LABELS = {

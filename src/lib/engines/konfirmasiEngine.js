@@ -126,11 +126,194 @@ export function validateKonfirmasiDraft(draft, listUbSet, listUmkmSet, existingK
   };
 }
 
+const KONFIRMASI_FONT = { name: "Arial", size: 10 };
+const KONFIRMASI_BORDER = {
+  left: { style: "thin", color: { argb: "FFA6A6A6" } },
+  right: { style: "thin", color: { argb: "FFA6A6A6" } },
+  top: { style: "thin", color: { argb: "FFA6A6A6" } },
+  bottom: { style: "thin", color: { argb: "FFA6A6A6" } },
+};
+const KONFIRMASI_NONE_FILL = { type: "pattern", pattern: "none" };
+const KONFIRMASI_CENTER_COLS = new Set([1, 5, 6, 7, 8, 9, 11, 15]);
+const KONFIRMASI_DROPDOWN_COLS = new Set([11, 12, 15]);
+const KONFIRMASI_MIN_WIDTHS = {
+  2: 23, // Kabupaten Tasikmalaya
+  3: 18,
+  4: 20,
+  7: 25, // id_assignment UUID
+};
+
+function isKonfirmasiRowEmpty(ws, rowIdx) {
+  for (let c = 2; c <= 16; c += 1) {
+    const val = unwrapCell(ws.getCell(rowIdx, c).value);
+    if (val !== null && String(val).trim() !== "") return false;
+  }
+  return true;
+}
+
+/** Normalizes cols A..P of a PJK data row to the clean official template style (matches Sheet F / V). */
+export function applyCanonicalKonfirmasiRowStyle(ws, rowIdx, { col14IsString = false } = {}) {
+  const row = ws.getRow(rowIdx);
+  for (let c = 1; c <= 16; c += 1) {
+    const cell = row.getCell(c);
+    let numFmt = "General";
+    if (c === 14) {
+      numFmt = col14IsString ? "@" : "General";
+    } else if (c >= 2 && c <= 16) {
+      numFmt = "@";
+    }
+
+    // Assign a fresh style object so shared template styles cannot bleed across columns or rows.
+    cell.style = {
+      font: { ...KONFIRMASI_FONT },
+      border: {
+        left: { ...KONFIRMASI_BORDER.left },
+        right: { ...KONFIRMASI_BORDER.right },
+        top: { ...KONFIRMASI_BORDER.top },
+        bottom: { ...KONFIRMASI_BORDER.bottom },
+      },
+      fill: KONFIRMASI_DROPDOWN_COLS.has(c)
+        ? { type: "pattern", pattern: "solid", fgColor: { argb: "FFEAF2FA" } }
+        : { ...KONFIRMASI_NONE_FILL },
+      alignment: {
+        horizontal: KONFIRMASI_CENTER_COLS.has(c) ? "center" : "left",
+        vertical: "middle",
+        wrapText: true,
+      },
+      numFmt,
+    };
+  }
+}
+
+function normalizeKonfirmasiSheetMetadata(ws) {
+  for (const [colIdxStr, minWidth] of Object.entries(KONFIRMASI_MIN_WIDTHS)) {
+    const col = ws.getColumn(Number(colIdxStr));
+    if ((col.width || 0) < minWidth) col.width = minWidth;
+  }
+
+  const r1 = ws.getRow(1);
+  if ((r1.height || 0) < 24) r1.height = 24;
+  const r2 = ws.getRow(2);
+  if ((r2.height || 0) < 32.25) r2.height = 32.25;
+
+  const maxRow = Math.max(ws.rowCount, 1002);
+
+  // Clear stray styles/cells outside columns A..P (e.g. stray Q3 fill on B,D,E).
+  const colLimit = Math.max(ws.columnCount, 17);
+  for (let r = 1; r <= ws.rowCount; r += 1) {
+    for (let c = 17; c <= colLimit; c += 1) {
+      const cell = ws.getCell(r, c);
+      if (cell.value === null || cell.value === undefined || String(cell.value).trim() === "") {
+        cell.value = null;
+        cell.style = {};
+      }
+    }
+  }
+
+  // Repair broken data validations (#REF!, shifted $K5, stray P3/Q3, or truncated ranges).
+  const nextDvs = {};
+  const dvK = {
+    type: "list",
+    formulae: ["List_Jenis"],
+    allowBlank: true,
+    showInputMessage: true,
+    showErrorMessage: true,
+    promptTitle: "UB/UMKM",
+    prompt: "Pilih UB (kuesioner L.UB) atau UMKM (kuesioner L).",
+    errorTitle: "Pilihan tidak valid",
+    error: "Pilih UB atau UMKM dari daftar.",
+  };
+  const dvL = {
+    type: "list",
+    formulae: ['INDIRECT("List_"&$K3)'],
+    allowBlank: true,
+    showErrorMessage: true,
+    errorTitle: "Rincian tidak valid",
+    error: "Isi kolom K (UB/UMKM) terlebih dahulu, lalu pilih rincian dari daftar.",
+  };
+  const dvO = {
+    type: "list",
+    formulae: ["List_TL"],
+    allowBlank: true,
+    showErrorMessage: true,
+    errorTitle: "Pilihan tidak valid",
+    error: "Pilih Sudah atau Belum.",
+  };
+  for (let r = 3; r <= maxRow; r += 1) {
+    nextDvs[`K${r}`] = { ...dvK };
+    nextDvs[`L${r}`] = { ...dvL };
+    nextDvs[`O${r}`] = { ...dvO };
+  }
+  if (ws.dataValidations) {
+    ws.dataValidations.model = nextDvs;
+  }
+
+  // Replace fragmented/shifted conditional formatting (e.g. B,D,E L4->$K5, A L3:L7, G,H fragments).
+  ws.conditionalFormattings = [
+    {
+      ref: `L3:L${maxRow}`,
+      rules: [
+        {
+          type: "expression",
+          priority: 1,
+          formulae: ['AND($L3<>"",ISERROR(MATCH($L3,INDIRECT("List_"&$K3),0)))'],
+          style: {
+            fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFF8CBAD" } },
+            font: { color: { argb: "FF9C0006" } },
+          },
+        },
+      ],
+    },
+    {
+      ref: `O3:O${maxRow}`,
+      rules: [
+        {
+          type: "cellIs",
+          operator: "equal",
+          priority: 2,
+          formulae: ['"Sudah"'],
+          style: {
+            fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFC6EFCE" } },
+            font: { color: { argb: "FF006100" } },
+          },
+        },
+        {
+          type: "cellIs",
+          operator: "equal",
+          priority: 3,
+          formulae: ['"Belum"'],
+          style: {
+            fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFEB9C" } },
+            font: { color: { argb: "FF9C5700" } },
+          },
+        },
+      ],
+    },
+  ];
+}
+
+function normalizeKonfirmasiPjkSheets(wb) {
+  for (const sn of PJK_SHEETS) {
+    const ws = wb.getWorksheet(sn);
+    if (!ws) continue;
+    normalizeKonfirmasiSheetMetadata(ws);
+
+    for (let r = 3; r <= ws.rowCount; r += 1) {
+      // Replace fragmented template shared formulas in Col A with clean individual formulas.
+      ws.getCell(r, 1).value = { formula: `IF(COUNTA(B${r}:P${r})=0,"",ROW()-2)` };
+      if (isKonfirmasiRowEmpty(ws, r)) {
+        applyCanonicalKonfirmasiRowStyle(ws, r);
+      }
+    }
+  }
+}
+
 export async function exportKonfirmasiBuffer(srcBuffer, drafts, listUbSet, listUmkmSet, options = {}) {
   const mode = String(options?.mode || "PLAIN").toUpperCase();
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(srcBuffer);
   stripExtraExportSheets(wb);
+  normalizeKonfirmasiPjkSheets(wb);
   const meta = await parseKonfirmasiWorkbook(srcBuffer);
   const seenKeys = new Set(meta.existing_keys || []);
 
@@ -180,14 +363,11 @@ export async function exportKonfirmasiBuffer(srcBuffer, drafts, listUbSet, listU
     if (!targetRow) targetRow = ws.rowCount + 1;
 
     const c1 = ws.getCell(targetRow, 1);
-    if (c1.value === null || c1.value === undefined) {
-      c1.value = { formula: `IF(COUNTA(B${targetRow}:P${targetRow})=0,"",ROW()-2)` };
-    }
+    c1.value = { formula: `IF(COUNTA(B${targetRow}:P${targetRow})=0,"",ROW()-2)` };
 
     const writeTextCell = (col, val) => {
       const cell = ws.getCell(targetRow, col);
       cell.value = val;
-      if (val !== null) cell.numFmt = "@";
       return cell;
     };
 
@@ -207,13 +387,14 @@ export async function exportKonfirmasiBuffer(srcBuffer, drafts, listUbSet, listU
     const nilai = d.nilai_usulan;
     const cNilai = ws.getCell(targetRow, 14);
     cNilai.value = nilai;
-    if (typeof nilai === "string") {
-      cNilai.numFmt = "@";
-    }
 
     writeTextCell(15, String(d.tindak_lanjut || "Belum"));
     // Kolom P diperuntukkan bagi penjelasan tindak lanjut dari PJK Pusat/Provinsi (bukan catatan daerah)
     if (d.keterangan_pjk) writeTextCell(16, String(d.keterangan_pjk));
+
+    applyCanonicalKonfirmasiRowStyle(ws, targetRow, {
+      col14IsString: typeof nilai === "string",
+    });
 
     if (dedupKey) seenKeys.add(dedupKey);
     writtenBySheet[sn] = (writtenBySheet[sn] || 0) + 1;
