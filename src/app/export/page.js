@@ -89,7 +89,7 @@ export default function ExportPage() {
   const pendingBatchCount = exportBatches.filter((b) => b.status === "MENUNGGU_DISETOR").length;
 
   const sheets = summary?.constants?.pjk_sheets || [];
-  const allDrafts = summary?.datasets?.konfirmasiDrafts || [];
+  const allDrafts = (summary?.datasets?.konfirmasiDrafts || []).filter((d) => !d?.settled_in_excel);
   const existingBySheet = summary?.datasets?.konfirmasiExistingBySheet || {};
 
   const drafts = allDrafts.filter(
@@ -270,8 +270,13 @@ export default function ExportPage() {
             <p className="mt-1 text-xs text-slate-500">
               {(() => {
                 const reviewed = summary?.kbli?.reviewed_in_session || 0;
+                const pendingExport = summary?.kbli?.pending_export_count ?? reviewed;
+                const settledCount = Math.max(0, reviewed - pendingExport);
                 const total = summary?.kbli?.total || 0;
                 const pct = total > 0 ? ((reviewed / total) * 100).toFixed(1).replace(".", ",") : "0,0";
+                if (settledCount > 0) {
+                  return `${pendingExport.toLocaleString("id-ID")} baris belum masuk Excel (${reviewed.toLocaleString("id-ID")} oleh akun tim · ${settledCount.toLocaleString("id-ID")} sudah di Excel). Berisi 2 sheet: Sheet1 (posisi asli) + Sudah Diperiksa.`;
+                }
                 return `${reviewed} dari ${total} usaha (${pct}%) diperiksa. Berisi 2 sheet: Sheet1 (semua data posisi asli) + Sudah Diperiksa.`;
               })()}
             </p>

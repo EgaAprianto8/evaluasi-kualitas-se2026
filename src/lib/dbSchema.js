@@ -39,6 +39,7 @@ const DDL_STATEMENTS = [
     alasan TEXT NOT NULL DEFAULT '',
     sync_konfirmasi BOOLEAN NOT NULL DEFAULT TRUE,
     target_sheet TEXT NOT NULL DEFAULT '',
+    settled_in_excel BOOLEAN NOT NULL DEFAULT FALSE,
     updated_by_name TEXT NOT NULL DEFAULT 'Tim 3206',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
@@ -73,9 +74,12 @@ const DDL_STATEMENTS = [
     kategori TEXT NOT NULL DEFAULT '',
     kbli TEXT NOT NULL DEFAULT '',
     nilai_asal JSONB DEFAULT 'null'::jsonb,
+    settled_in_excel BOOLEAN NOT NULL DEFAULT FALSE,
     updated_by_name TEXT NOT NULL DEFAULT 'Tim 3206',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
+  `ALTER TABLE kbli_decisions ADD COLUMN IF NOT EXISTS settled_in_excel BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE konfirmasi_drafts ADD COLUMN IF NOT EXISTS settled_in_excel BOOLEAN NOT NULL DEFAULT FALSE`,
   `ALTER TABLE konfirmasi_drafts ADD COLUMN IF NOT EXISTS nilai_asal JSONB DEFAULT 'null'::jsonb`,
   `CREATE TABLE IF NOT EXISTS ipas_drafts (
     id TEXT PRIMARY KEY,

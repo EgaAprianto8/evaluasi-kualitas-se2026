@@ -18,6 +18,7 @@ import {
 import { buildExportFileName, classifyBatchItems, VALID_EXPORT_KINDS } from "./exportBatchUtils.js";
 import {
   buildEmptyInputsMeta,
+  buildKbliExcelSettledMap,
   computeExistingKonfirmasiPairs,
   computeVerifiedKbliKeys,
   DEFAULT_ACTOR_NAME,
@@ -137,18 +138,18 @@ async function bulkInsertKonfirmasiDrafts(client, rawItems, actorName) {
       id, satker, source, source_key, target_sheet, kab_kota, kecamatan, desa,
       sls, sub_sls, id_assignment, index_1, code_identity, nama_usaha, ub_umkm,
       variabel, deskripsi, nilai_asal, nilai_usulan, tindak_lanjut, keterangan, kategori, kbli,
-      updated_by_name, updated_at
+      settled_in_excel, updated_by_name, updated_at
     )
     SELECT * FROM UNNEST(
       $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[],
       $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[], $15::text[],
       $16::text[], $17::text[], $18::jsonb[], $19::jsonb[], $20::text[], $21::text[], $22::text[], $23::text[],
-      $24::text[]
+      $24::boolean[], $25::text[]
     ) AS t(
       id, satker, source, source_key, target_sheet, kab_kota, kecamatan, desa,
       sls, sub_sls, id_assignment, index_1, code_identity, nama_usaha, ub_umkm,
       variabel, deskripsi, nilai_asal, nilai_usulan, tindak_lanjut, keterangan, kategori, kbli,
-      updated_by_name
+      settled_in_excel, updated_by_name
     ), LATERAL (SELECT NOW() AS updated_at) ts
     ON CONFLICT (id) DO UPDATE SET
       source = EXCLUDED.source,
@@ -172,9 +173,10 @@ async function bulkInsertKonfirmasiDrafts(client, rawItems, actorName) {
       keterangan = EXCLUDED.keterangan,
       kategori = EXCLUDED.kategori,
       kbli = EXCLUDED.kbli,
+      settled_in_excel = EXCLUDED.settled_in_excel,
       updated_by_name = EXCLUDED.updated_by_name,
       updated_at = NOW()
-    WHERE ${ownershipSqlGuard("konfirmasi_drafts", 25)}
+    WHERE ${ownershipSqlGuard("konfirmasi_drafts", 26)}
     RETURNING id`,
     [
       items.map((d) => String(d.id || makeSyncId("konf"))),
@@ -200,6 +202,7 @@ async function bulkInsertKonfirmasiDrafts(client, rawItems, actorName) {
       items.map((d) => String(d.keterangan || "")),
       items.map((d) => String(d.kategori || "")),
       items.map((d) => String(d.kbli || "")),
+      items.map((d) => Boolean(d.settled_in_excel)),
       items.map(() => actor),
       DEFAULT_ACTOR_NAME,
     ]
@@ -220,14 +223,14 @@ async function bulkInsertKbliDecisions(client, entries, actorName) {
     `INSERT INTO kbli_decisions (
       row_key, satker, assignment_id, index1, status_verifikasi, kategori_final,
       kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet,
-      updated_by_name, updated_at
+      settled_in_excel, updated_by_name, updated_at
     )
     SELECT * FROM UNNEST(
       $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
-      $7::text[], $8::text[], $9::text[], $10::boolean[], $11::text[], $12::text[]
+      $7::text[], $8::text[], $9::text[], $10::boolean[], $11::text[], $12::boolean[], $13::text[]
     ) AS t(
       row_key, satker, assignment_id, index1, status_verifikasi, kategori_final,
-      kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet, updated_by_name
+      kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet, settled_in_excel, updated_by_name
     ), LATERAL (SELECT NOW() AS updated_at) ts
     ON CONFLICT (row_key) DO UPDATE SET
       assignment_id = EXCLUDED.assignment_id,
@@ -239,9 +242,10 @@ async function bulkInsertKbliDecisions(client, entries, actorName) {
       alasan = EXCLUDED.alasan,
       sync_konfirmasi = EXCLUDED.sync_konfirmasi,
       target_sheet = EXCLUDED.target_sheet,
+      settled_in_excel = EXCLUDED.settled_in_excel,
       updated_by_name = EXCLUDED.updated_by_name,
       updated_at = NOW()
-    WHERE ${ownershipSqlGuard("kbli_decisions", 13)}
+    WHERE ${ownershipSqlGuard("kbli_decisions", 14)}
     RETURNING row_key`,
     [
       entries.map((d) => String(d.row_key)),
@@ -255,6 +259,7 @@ async function bulkInsertKbliDecisions(client, entries, actorName) {
       entries.map((d) => String(d.alasan || "")),
       entries.map((d) => d.sync_konfirmasi !== false),
       entries.map((d) => String(d.target_sheet || "")),
+      entries.map((d) => Boolean(d.settled_in_excel)),
       entries.map(() => actor),
       DEFAULT_ACTOR_NAME,
     ]
@@ -347,7 +352,7 @@ export async function getWorkspaceState({ requestedActor = "" } = {}) {
       query(
         `SELECT row_key, assignment_id, index1, status_verifikasi, kategori_final,
                 kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet,
-                updated_by_name, updated_at
+                settled_in_excel, updated_by_name, updated_at
          FROM kbli_decisions
          WHERE satker = $1`,
         [SATKER_CODE]
@@ -362,7 +367,7 @@ export async function getWorkspaceState({ requestedActor = "" } = {}) {
         `SELECT id, source, source_key, target_sheet, kab_kota, kecamatan, desa,
                 sls, sub_sls, id_assignment, index_1, code_identity, nama_usaha, ub_umkm,
                 variabel, deskripsi, nilai_asal, nilai_usulan, tindak_lanjut, keterangan, kategori, kbli,
-                updated_by_name, updated_at
+                settled_in_excel, updated_by_name, updated_at
          FROM konfirmasi_drafts
          WHERE satker = $1
          ORDER BY updated_at ASC`,
@@ -506,6 +511,7 @@ export async function getWorkspaceState({ requestedActor = "" } = {}) {
       alasan: r.alasan,
       sync_konfirmasi: r.sync_konfirmasi !== false,
       target_sheet: r.target_sheet || "",
+      settled_in_excel: Boolean(r.settled_in_excel),
       updated_by_name: r.updated_by_name || `Tim ${SATKER_CODE}`,
       updated_at: toIsoOrNull(r.updated_at),
     };
@@ -545,6 +551,7 @@ export async function getWorkspaceState({ requestedActor = "" } = {}) {
       keterangan: r.keterangan,
       kategori: r.kategori,
       kbli: r.kbli,
+      settled_in_excel: Boolean(r.settled_in_excel),
       updated_by_name: r.updated_by_name || `Tim ${SATKER_CODE}`,
       updated_at: toIsoOrNull(r.updated_at),
     };
@@ -756,29 +763,85 @@ export async function upsertSourceFile({
     let removedKonfirmasi = 0;
 
     if (slot === "kbli") {
-      const verifiedKeys = Array.from(computeVerifiedKbliKeys(parsed));
+      const settledMap = buildKbliExcelSettledMap(parsed);
+      const settledEntries = Array.from(settledMap.entries());
+      const verifiedKeys = settledEntries.map(([rk]) => rk);
       if (verifiedKeys.length > 0) {
-        const delRes = await client.query(
-          `DELETE FROM kbli_decisions
-           WHERE satker = $1 AND row_key = ANY($2::text[])`,
+        const updRes = await client.query(
+          `UPDATE kbli_decisions AS kd
+           SET
+             settled_in_excel = TRUE,
+             kategori_final = CASE WHEN t.kategori_final <> '' THEN t.kategori_final ELSE kd.kategori_final END,
+             kbli_final = CASE WHEN t.kbli_final <> '' THEN t.kbli_final ELSE kd.kbli_final END,
+             status_verifikasi = t.status_verifikasi,
+             remark_code = t.remark_code,
+             sync_konfirmasi = FALSE
+           FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])
+             AS t(row_key, kategori_final, kbli_final, status_verifikasi, remark_code)
+           WHERE kd.satker = $6
+             AND kd.row_key = t.row_key`,
+          [
+            verifiedKeys,
+            settledEntries.map(([, v]) => v.kategori_final),
+            settledEntries.map(([, v]) => v.kbli_final),
+            settledEntries.map(([, v]) => v.status_verifikasi),
+            settledEntries.map(([, v]) => v.remark_code),
+            SATKER_CODE,
+          ]
+        );
+        removedKbli = updRes.rowCount || 0;
+        await client.query(
+          `UPDATE kbli_decisions
+           SET settled_in_excel = FALSE
+           WHERE satker = $1
+             AND COALESCE(settled_in_excel, FALSE) = TRUE
+             AND NOT (row_key = ANY($2::text[]))`,
           [SATKER_CODE, verifiedKeys]
         );
-        removedKbli = delRes.rowCount || 0;
+      } else {
+        await client.query(
+          `UPDATE kbli_decisions
+           SET settled_in_excel = FALSE
+           WHERE satker = $1
+             AND COALESCE(settled_in_excel, FALSE) = TRUE`,
+          [SATKER_CODE]
+        );
       }
     }
 
     if (slot === "konfirmasi") {
       const pairs = Array.from(computeExistingKonfirmasiPairs(parsed));
       if (pairs.length > 0) {
-        const delRes = await client.query(
-          `DELETE FROM konfirmasi_drafts
+        const updRes = await client.query(
+          `UPDATE konfirmasi_drafts
+           SET settled_in_excel = TRUE
            WHERE satker = $1
              AND id_assignment <> ''
              AND variabel <> ''
              AND LOWER(TRIM(id_assignment) || '|' || TRIM(variabel)) = ANY($2::text[])`,
           [SATKER_CODE, pairs]
         );
-        removedKonfirmasi = delRes.rowCount || 0;
+        removedKonfirmasi = updRes.rowCount || 0;
+        await client.query(
+          `UPDATE konfirmasi_drafts
+           SET settled_in_excel = FALSE
+           WHERE satker = $1
+             AND COALESCE(settled_in_excel, FALSE) = TRUE
+             AND NOT (
+               id_assignment <> ''
+               AND variabel <> ''
+               AND LOWER(TRIM(id_assignment) || '|' || TRIM(variabel)) = ANY($2::text[])
+             )`,
+          [SATKER_CODE, pairs]
+        );
+      } else {
+        await client.query(
+          `UPDATE konfirmasi_drafts
+           SET settled_in_excel = FALSE
+           WHERE satker = $1
+             AND COALESCE(settled_in_excel, FALSE) = TRUE`,
+          [SATKER_CODE]
+        );
       }
     }
 
@@ -789,7 +852,7 @@ export async function upsertSourceFile({
     const totalCleaned = removedKbli + removedKonfirmasi;
     const summaryParts = [`${rowCount} baris`];
     if (repairedCount > 0) summaryParts.push(`${repairedCount} ID penugasan dipulihkan`);
-    if (totalCleaned > 0) summaryParts.push(`${totalCleaned} item selaras Excel dibersihkan`);
+    if (totalCleaned > 0) summaryParts.push(`${totalCleaned} item ditandai masuk Excel`);
     const deltaSummary = sameHash
       ? `File identik dengan versi sebelumnya (${rowCount} baris)`
       : `Diperbarui (${summaryParts.join(", ")})`;
@@ -956,6 +1019,7 @@ export async function deleteKbliDecisionsDb({ rowKey = "", rowKeys = [], bulkMod
         `DELETE FROM kbli_decisions
          WHERE satker = $1
            AND status_verifikasi = 'Sudah Verifikasi (Tetap)'
+           AND COALESCE(settled_in_excel, FALSE) = FALSE
            AND (LOWER(updated_by_name) = LOWER($2) OR LOWER(updated_by_name) = LOWER($3))
          RETURNING row_key`,
         [SATKER_CODE, actor, DEFAULT_ACTOR_NAME]
@@ -973,6 +1037,7 @@ export async function deleteKbliDecisionsDb({ rowKey = "", rowKeys = [], bulkMod
       const foreignRes = await client.query(
         `SELECT updated_by_name FROM kbli_decisions
          WHERE satker = $1
+           AND COALESCE(settled_in_excel, FALSE) = FALSE
            AND LOWER(updated_by_name) <> LOWER($2)
            AND LOWER(updated_by_name) <> LOWER($3)
          LIMIT 1`,
@@ -984,22 +1049,33 @@ export async function deleteKbliDecisionsDb({ rowKey = "", rowKeys = [], bulkMod
           `Tidak dapat mereset semua keputusan karena terdapat baris milik ${foreignRes.rows[0].updated_by_name}.`
         );
       }
-      const del = await client.query(`DELETE FROM kbli_decisions WHERE satker = $1`, [SATKER_CODE]);
+      const del = await client.query(
+        `DELETE FROM kbli_decisions WHERE satker = $1 AND COALESCE(settled_in_excel, FALSE) = FALSE`,
+        [SATKER_CODE]
+      );
       deletedCount = del.rowCount || 0;
-      await client.query(`DELETE FROM konfirmasi_drafts WHERE satker = $1 AND source = 'kbli'`, [SATKER_CODE]);
+      await client.query(
+        `DELETE FROM konfirmasi_drafts WHERE satker = $1 AND source = 'kbli' AND COALESCE(settled_in_excel, FALSE) = FALSE`,
+        [SATKER_CODE]
+      );
       label = `Reset ${deletedCount} keputusan KBLI milik ${actor}`;
     } else if (keyList.length > 0) {
       await assertOwnKbliRows(client, keyList, actor);
       await assertOwnKonfirmasiByKbliSourceKeys(client, keyList, actor);
       const del = await client.query(
-        `DELETE FROM kbli_decisions WHERE satker = $1 AND row_key = ANY($2::text[])`,
+        `DELETE FROM kbli_decisions
+         WHERE satker = $1 AND row_key = ANY($2::text[]) AND COALESCE(settled_in_excel, FALSE) = FALSE
+         RETURNING row_key`,
         [SATKER_CODE, keyList]
       );
       deletedCount = del.rowCount || 0;
-      await client.query(
-        `DELETE FROM konfirmasi_drafts WHERE satker = $1 AND source = 'kbli' AND source_key = ANY($2::text[])`,
-        [SATKER_CODE, keyList]
-      );
+      const deletedKeys = del.rows.map((r) => r.row_key).filter(Boolean);
+      if (deletedKeys.length > 0) {
+        await client.query(
+          `DELETE FROM konfirmasi_drafts WHERE satker = $1 AND source = 'kbli' AND source_key = ANY($2::text[]) AND COALESCE(settled_in_excel, FALSE) = FALSE`,
+          [SATKER_CODE, deletedKeys]
+        );
+      }
       label = `Batalkan keputusan KBLI (${deletedCount} usaha)`;
     }
 
@@ -2126,9 +2202,9 @@ export async function exportBackupSnapshotDb({ actorName, recordLog = true } = {
     const teamActorsRes = await client.query(`SELECT name, satker, created_at, last_active_at FROM team_actors WHERE satker = $1 ORDER BY LOWER(name) ASC`, [SATKER_CODE]);
     const sourceStatusRes = await client.query(`SELECT slot_key, satker, file_name, file_last_modified, file_sha256, file_size_bytes, row_count, delta_summary, synced_by_name, synced_at FROM source_sync_status WHERE satker = $1 ORDER BY slot_key ASC`, [SATKER_CODE]);
     const sourceFilesRes = await client.query(`SELECT slot_key, satker, file_name, file_last_modified, file_bytes, parsed_json, synced_by_name, updated_at FROM source_files WHERE satker = $1 ORDER BY slot_key ASC`, [SATKER_CODE]);
-    const kbliRes = await client.query(`SELECT row_key, satker, assignment_id, index1, status_verifikasi, kategori_final, kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet, updated_by_name, updated_at FROM kbli_decisions WHERE satker = $1 ORDER BY row_key ASC`, [SATKER_CODE]);
+    const kbliRes = await client.query(`SELECT row_key, satker, assignment_id, index1, status_verifikasi, kategori_final, kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet, settled_in_excel, updated_by_name, updated_at FROM kbli_decisions WHERE satker = $1 ORDER BY row_key ASC`, [SATKER_CODE]);
     const ekstrimRes = await client.query(`SELECT row_key, satker, payload, updated_by_name, updated_at FROM ekstrim_decisions WHERE satker = $1 ORDER BY row_key ASC`, [SATKER_CODE]);
-    const konfRes = await client.query(`SELECT id, satker, source, source_key, target_sheet, kab_kota, kecamatan, desa, sls, sub_sls, id_assignment, index_1, code_identity, nama_usaha, ub_umkm, variabel, deskripsi, nilai_usulan, tindak_lanjut, keterangan, kategori, kbli, nilai_asal, updated_by_name, updated_at FROM konfirmasi_drafts WHERE satker = $1 ORDER BY id ASC`, [SATKER_CODE]);
+    const konfRes = await client.query(`SELECT id, satker, source, source_key, target_sheet, kab_kota, kecamatan, desa, sls, sub_sls, id_assignment, index_1, code_identity, nama_usaha, ub_umkm, variabel, deskripsi, nilai_usulan, tindak_lanjut, keterangan, kategori, kbli, nilai_asal, settled_in_excel, updated_by_name, updated_at FROM konfirmasi_drafts WHERE satker = $1 ORDER BY id ASC`, [SATKER_CODE]);
     const ipasRes = await client.query(`SELECT id, satker, nama, deskripsi, variabel, rule, created_by_name, created_at FROM ipas_drafts WHERE satker = $1 ORDER BY id ASC`, [SATKER_CODE]);
     const ipasResultRes = await client.query(`SELECT id, satker, file_name, file_sha256, row_count, records_json, uploaded_by_name, uploaded_at FROM ipas_result_files WHERE satker = $1 ORDER BY id ASC`, [SATKER_CODE]);
     const historyRes = await client.query(`SELECT id, satker, row_key, assignment_id, index1, nama_usaha, kbli_awal, kategori_awal, kbli_final, kategori_final, status_verifikasi, alasan, changed_by_name, changed_at FROM kbli_decision_history WHERE satker = $1 ORDER BY id ASC`, [SATKER_CODE]);
@@ -2251,8 +2327,8 @@ export async function restoreBackupSnapshotDb({ snapshot, actorName, recordLog =
 
     for (const r of t.kbli_decisions || []) {
       await client.query(
-        `INSERT INTO kbli_decisions (row_key, satker, assignment_id, index1, status_verifikasi, kategori_final, kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet, updated_by_name, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13::timestamptz, NOW()))`,
+        `INSERT INTO kbli_decisions (row_key, satker, assignment_id, index1, status_verifikasi, kategori_final, kbli_final, remark_code, alasan, sync_konfirmasi, target_sheet, settled_in_excel, updated_by_name, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::timestamptz, NOW()))`,
         [
           String(r.row_key),
           SATKER_CODE,
@@ -2265,6 +2341,7 @@ export async function restoreBackupSnapshotDb({ snapshot, actorName, recordLog =
           String(r.alasan || ""),
           r.sync_konfirmasi !== false,
           String(r.target_sheet || ""),
+          Boolean(r.settled_in_excel),
           String(r.updated_by_name || `Tim ${SATKER_CODE}`),
           r.updated_at || null,
         ]
@@ -2287,8 +2364,8 @@ export async function restoreBackupSnapshotDb({ snapshot, actorName, recordLog =
 
     for (const r of t.konfirmasi_drafts || []) {
       await client.query(
-        `INSERT INTO konfirmasi_drafts (id, satker, source, source_key, target_sheet, kab_kota, kecamatan, desa, sls, sub_sls, id_assignment, index_1, code_identity, nama_usaha, ub_umkm, variabel, deskripsi, nilai_usulan, tindak_lanjut, keterangan, kategori, kbli, nilai_asal, updated_by_name, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20, $21, $22, $23::jsonb, $24, COALESCE($25::timestamptz, NOW()))`,
+        `INSERT INTO konfirmasi_drafts (id, satker, source, source_key, target_sheet, kab_kota, kecamatan, desa, sls, sub_sls, id_assignment, index_1, code_identity, nama_usaha, ub_umkm, variabel, deskripsi, nilai_usulan, tindak_lanjut, keterangan, kategori, kbli, nilai_asal, settled_in_excel, updated_by_name, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20, $21, $22, $23::jsonb, $24, $25, COALESCE($26::timestamptz, NOW()))`,
         [
           String(r.id),
           SATKER_CODE,
@@ -2313,6 +2390,7 @@ export async function restoreBackupSnapshotDb({ snapshot, actorName, recordLog =
           String(r.kategori || ""),
           String(r.kbli || ""),
           r.nilai_asal === undefined || r.nilai_asal === null ? null : JSON.stringify(r.nilai_asal),
+          Boolean(r.settled_in_excel),
           String(r.updated_by_name || `Tim ${SATKER_CODE}`),
           r.updated_at || null,
         ]

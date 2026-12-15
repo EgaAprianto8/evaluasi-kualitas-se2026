@@ -309,7 +309,7 @@ export function collectCurrentExportItems({ fileKind, kbliRecords = [], kbliDeci
     const out = [];
     for (const rec of kbliRecords || []) {
       const dec = kbliDecisions?.[rec.row_key];
-      if (!dec) continue;
+      if (!dec || dec.settled_in_excel) continue;
       out.push({
         item_key: rec.row_key,
         id_assignment: rec.assignment_id,
@@ -327,7 +327,9 @@ export function collectCurrentExportItems({ fileKind, kbliRecords = [], kbliDeci
     return out;
   }
   if (fileKind === "konfirmasi") {
-    return (konfirmasiDrafts || []).map((d) => ({
+    return (konfirmasiDrafts || [])
+      .filter((d) => !d?.settled_in_excel)
+      .map((d) => ({
       item_key: buildKonfirmasiStableKey(d),
       source: d.source,
       source_key: d.source_key,

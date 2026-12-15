@@ -356,7 +356,7 @@ function MonitorProgressContent() {
               </b>
               {Number(overview.kbli_excel_reviewed || 0) > 0 && (
                 <span className="ml-1 text-slate-500">
-                  ({fmtRp(overview.kbli_excel_reviewed)} Excel + {fmtRp(overview.kbli_reviewed)} web)
+                  ({fmtRp(overview.kbli_reviewed)} akun + {fmtRp(overview.kbli_excel_reviewed)} Excel lainnya)
                 </span>
               )}
             </div>
@@ -523,13 +523,13 @@ function MonitorProgressContent() {
           </div>
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600">
-            <span title="Pekerjaan aktif di website yang belum masuk ke Excel OneDrive">
-              Cek KBLI Web:{" "}
+            <span title="Total usaha yang sudah dicek oleh pemegang akun (termasuk yang sudah masuk Excel OneDrive)">
+              Cek KBLI Akun:{" "}
               <b className="font-mono text-slate-900">{fmtRp(accountTable.teamTotals.kbli_total)}</b>
             </span>
             {Number(overview.kbli_excel_reviewed || 0) > 0 && (
-              <span title="Baris yang sudah terisi di file Excel OneDrive terbaru tidak dihitung lagi ke beban akun">
-                Sudah di Excel:{" "}
+              <span title="Baris yang sudah terisi di file Excel OneDrive tanpa catatan pemegang akun">
+                Excel Lainnya:{" "}
                 <b className="font-mono text-teal-700">{fmtRp(overview.kbli_excel_reviewed)}</b>
               </span>
             )}
@@ -937,7 +937,7 @@ function MonitorProgressContent() {
                       </div>
                       {Number(cat.excel_reviewed || 0) > 0 && (
                         <div className="mt-1 text-[10px] text-slate-500">
-                          Excel: {fmtRp(cat.excel_reviewed)} · Web: {fmtRp(cat.reviewed)}
+                          Akun: {fmtRp(cat.reviewed)} · Excel lainnya: {fmtRp(cat.excel_reviewed)}
                         </div>
                       )}
                     </td>

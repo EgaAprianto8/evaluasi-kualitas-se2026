@@ -322,7 +322,7 @@ export async function exportKonfirmasiBuffer(srcBuffer, drafts, listUbSet, listU
   const writtenDrafts = [];
 
   for (const d of drafts || []) {
-    if (d.status === "SKIPPED") continue;
+    if (d.status === "SKIPPED" || d.settled_in_excel) continue;
     const check = validateKonfirmasiDraft(d, listUbSet, listUmkmSet, seenKeys);
     if (!check.valid) {
       skipped.push({ id: d.id, reasons: check.errors });

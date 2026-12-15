@@ -89,14 +89,27 @@ export function isKbliExcelVerified(rec) {
   return Boolean(rec?.kbli_final_excel || (rec?.status_excel && rec.status_excel !== "Belum Verifikasi"));
 }
 
-export function computeVerifiedKbliKeys(parsedKbli) {
-  const verifiedSet = new Set();
+export function buildKbliExcelSettledMap(parsedKbli) {
+  const settledMap = new Map();
   for (const r of parsedKbli?.records || []) {
-    if (isKbliExcelVerified(r)) {
-      if (r.row_key) verifiedSet.add(r.row_key);
-    }
+    if (!isKbliExcelVerified(r) || !r?.row_key) continue;
+    const katFinal = String(r.kategori_final_excel || r.kategori_asal || "").trim();
+    const kbliFinal = String(r.kbli_final_excel || r.kbli_asal || "").trim();
+    const katAsal = String(r.kategori_asal || "").trim();
+    const kbliAsal = String(r.kbli_asal || "").trim();
+    const isSame = Boolean(kbliFinal && kbliFinal === kbliAsal && katFinal === katAsal);
+    settledMap.set(String(r.row_key), {
+      kategori_final: katFinal,
+      kbli_final: kbliFinal,
+      status_verifikasi: isSame ? "Sudah Verifikasi (Tetap)" : "Sudah Verifikasi (Usulan)",
+      remark_code: isSame ? "#DC_00" : "#DC_01",
+    });
   }
-  return verifiedSet;
+  return settledMap;
+}
+
+export function computeVerifiedKbliKeys(parsedKbli) {
+  return new Set(buildKbliExcelSettledMap(parsedKbli).keys());
 }
 
 export function computeExistingKonfirmasiPairs(parsedKonf) {
@@ -108,23 +121,32 @@ export function computeExistingKonfirmasiPairs(parsedKonf) {
   return pairSet;
 }
 
-/** Filters stale in-progress KBLI/Konfirmasi work when newer Provinsi Excel already settles rows. */
+/** Marks overlapping KBLI/Konfirmasi work as settled_in_excel when newer Excel already settles rows, preserving per-actor attribution. */
 export function filterDecisionsAgainstSourceDelta({
   kbliDecisions = {},
   konfirmasiDrafts = [],
   parsedKbli = null,
   parsedKonf = null,
 }) {
-  let nextKbli = { ...(kbliDecisions || {}) };
+  const nextKbli = { ...(kbliDecisions || {}) };
   let removedKbli = 0;
   if (parsedKbli?.records) {
-    const verifiedSet = computeVerifiedKbliKeys(parsedKbli);
-    if (verifiedSet.size > 0) {
-      for (const k of verifiedSet) {
-        if (k in nextKbli) {
-          delete nextKbli[k];
-          removedKbli += 1;
-        }
+    const settledMap = buildKbliExcelSettledMap(parsedKbli);
+    for (const [k, dec] of Object.entries(nextKbli)) {
+      const excelInfo = settledMap.get(k);
+      if (excelInfo) {
+        nextKbli[k] = {
+          ...(dec || {}),
+          settled_in_excel: true,
+          kategori_final: excelInfo.kategori_final || dec?.kategori_final || "",
+          kbli_final: excelInfo.kbli_final || dec?.kbli_final || "",
+          status_verifikasi: excelInfo.status_verifikasi,
+          remark_code: excelInfo.remark_code,
+          sync_konfirmasi: false,
+        };
+        removedKbli += 1;
+      } else if (dec?.settled_in_excel) {
+        nextKbli[k] = { ...dec, settled_in_excel: false };
       }
     }
   }
@@ -133,15 +155,18 @@ export function filterDecisionsAgainstSourceDelta({
   let removedKonfirmasi = 0;
   if (parsedKonf?.existing_keys) {
     const pairSet = computeExistingKonfirmasiPairs(parsedKonf);
-    if (pairSet.size > 0) {
-      const before = nextKonf.length;
-      nextKonf = nextKonf.filter((d) => {
-        const aid = String(d?.id_assignment || "").trim();
-        const v = String(d?.variabel || "").trim();
-        return !(aid && v && pairSet.has(`${aid}|${v}`.toLowerCase()));
-      });
-      removedKonfirmasi = before - nextKonf.length;
-    }
+    nextKonf = nextKonf.map((d) => {
+      const aid = String(d?.id_assignment || "").trim();
+      const v = String(d?.variabel || "").trim();
+      if (aid && v && pairSet.size > 0 && pairSet.has(`${aid}|${v}`.toLowerCase())) {
+        removedKonfirmasi += 1;
+        return { ...d, settled_in_excel: true };
+      }
+      if (d?.settled_in_excel) {
+        return { ...d, settled_in_excel: false };
+      }
+      return d;
+    });
   }
 
   return {

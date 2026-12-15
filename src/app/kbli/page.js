@@ -229,7 +229,7 @@ export default function KbliPage() {
       if (rec.decision && isOwnedByOtherActor(rec.decision.updated_by_name, currentActor)) continue;
       if (rec.rec_kbli) canAccept.push(rec.row_key);
       if (!rec.is_invalid_asal && rec.kbli_asal) canKeep.push(rec.row_key);
-      if (rec.decision) canUndo.push(rec.row_key);
+      if (rec.decision && !rec.decision.settled_in_excel) canUndo.push(rec.row_key);
     }
     return { canAccept, canKeep, canUndo };
   }, [allRecords, selectedKeys, currentActor]);
@@ -764,6 +764,14 @@ export default function KbliPage() {
                                 ? "Tetap"
                                 : `${dec.kategori_final} ${dec.kbli_final}`}
                             </span>
+                            {dec.settled_in_excel && (
+                              <span
+                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] font-medium text-teal-700"
+                                title="Sudah tercatat di file Excel OneDrive terbaru; progres akun Anda tetap dihitung"
+                              >
+                                Masuk Excel
+                              </span>
+                            )}
                             {dec.updated_by_name && (() => {
                               const actorLabel = String(dec.updated_by_name).trim();
                               const actorInitial = actorLabel ? actorLabel.charAt(0).toUpperCase() : "T";
@@ -855,7 +863,7 @@ export default function KbliPage() {
                               <Lock className="h-3 w-3" /> Tetap
                             </button>
                           )}
-                          {!lockedByOther && dec && (
+                          {!lockedByOther && dec && !dec.settled_in_excel && (
                             <button
                               type="button"
                               onClick={() => handleUndoDecision(r)}
@@ -915,7 +923,7 @@ export default function KbliPage() {
             return (
               <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
                 <div className="flex flex-wrap items-center gap-3">
-                  {activeRow.decision && !footerLocked && (
+                  {activeRow.decision && !activeRow.decision.settled_in_excel && !footerLocked && (
                     <button
                       type="button"
                       onClick={() => handleUndoDecision(activeRow)}

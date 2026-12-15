@@ -501,9 +501,17 @@ test("Team actor naming, slot validation, and Neon portal delta pruning behave c
 
   assert.equal(delta.removedKbli, 1);
   assert.equal(delta.removedKonfirmasi, 1);
-  assert.deepEqual(Object.keys(delta.kbliDecisions), ["row_open|2"]);
-  assert.equal(delta.konfirmasiDrafts.length, 1);
-  assert.equal(delta.konfirmasiDrafts[0].id, "d2");
+  assert.deepEqual(Object.keys(delta.kbliDecisions).sort(), ["row_done|1", "row_open|2"]);
+  assert.equal(delta.kbliDecisions["row_done|1"].settled_in_excel, true);
+  assert.equal(Boolean(delta.kbliDecisions["row_open|2"].settled_in_excel), false);
+  assert.equal(delta.konfirmasiDrafts.length, 2);
+  assert.equal(delta.konfirmasiDrafts.find((d) => d.id === "d1")?.settled_in_excel, true);
+  assert.equal(Boolean(delta.konfirmasiDrafts.find((d) => d.id === "d2")?.settled_in_excel), false);
+  const exportableKonf = collectCurrentExportItems({
+    fileKind: "konfirmasi",
+    konfirmasiDrafts: delta.konfirmasiDrafts,
+  });
+  assert.deepEqual(exportableKonf.map((d) => d.source_key || d.id_assignment), ["A2"]);
 
   assert.equal(fmtDraftNilai("[Blok II] R13g. Kode KBLI", "02402"), "KBLI 02402");
   assert.equal(fmtDraftNilai("[Blok II] R27a. Pendapatan", 50000000), "Rp 50.000.000");
@@ -762,19 +770,31 @@ test("Updating source Excel files mid-workflow preserves teammates active progre
     parsedKonf: { existing_keys: ["a2|[blok ii] r13g. kode kbli"] },
   });
 
-  // Settled rows pruned; active unverified teammate progress stays intact with ownership
+  // Settled rows are flagged settled_in_excel=true while preserving per-actor attribution; unverified rows stay active
   assert.equal(delta.removedKbli, 1);
   assert.equal(delta.removedKonfirmasi, 1);
   assert.equal(delta.kbliDecisions["A1|1"]?.updated_by_name, "Ega");
+  assert.equal(Boolean(delta.kbliDecisions["A1|1"]?.settled_in_excel), false);
   assert.equal(delta.kbliDecisions["A4|1"]?.updated_by_name, "Budi");
-  assert.equal(delta.kbliDecisions["A2|1"], undefined);
+  assert.equal(delta.kbliDecisions["A2|1"]?.settled_in_excel, true);
+  assert.equal(delta.kbliDecisions["A2|1"]?.updated_by_name, "Ega");
+  assert.equal(delta.konfirmasiDrafts.find((d) => d.id === "d2")?.settled_in_excel, true);
+  assert.equal(delta.konfirmasiDrafts.find((d) => d.id === "d2")?.updated_by_name, "Siti");
   assert.deepEqual(
-    delta.konfirmasiDrafts.map((d) => d.id),
-    ["d1", "d3"]
+    collectCurrentExportItems({ fileKind: "konfirmasi", konfirmasiDrafts: delta.konfirmasiDrafts }).map((d) => d.source_key),
+    ["A1|1", "A5|1"]
+  );
+  assert.deepEqual(
+    collectCurrentExportItems({
+      fileKind: "kbli",
+      kbliRecords: parsedNewKbli.records,
+      kbliDecisions: delta.kbliDecisions,
+    }).map((d) => d.item_key),
+    ["A4|1", "A1|1"]
   );
 
-  // Active count & monitor ignore dropped A3|1 so there is no inflated progress or "1 / 0" category
-  assert.equal(countActiveKbliReviewed(parsedNewKbli.records, delta.kbliDecisions), 2);
+  // Active count & monitor preserve Ega/Siti attribution for settled rows while ignoring orphaned A3|1
+  assert.equal(countActiveKbliReviewed(parsedNewKbli.records, delta.kbliDecisions), 3);
   const mon = buildProgressMonitor({
     teamActors: [{ name: "Ega" }, { name: "Budi" }, { name: "Siti" }],
     currentActor: "Ega",
@@ -783,7 +803,11 @@ test("Updating source Excel files mid-workflow preserves teammates active progre
     konfirmasiDrafts: delta.konfirmasiDrafts,
   });
   assert.equal(mon.overview.kbli_total, 3);
-  assert.equal(mon.overview.kbli_reviewed, 2);
+  assert.equal(mon.overview.kbli_reviewed, 3);
+  assert.equal(mon.overview.kbli_excel_reviewed, 0);
+  assert.equal(mon.actors.find((a) => a.name === "Ega")?.kbli_total, 2);
+  assert.equal(mon.actors.find((a) => a.name === "Budi")?.kbli_total, 1);
+  assert.equal(mon.actors.find((a) => a.name === "Siti")?.konfirmasi_total, 1);
   assert.equal(mon.categories.find((c) => c.kategori === "M"), undefined);
 
   // Exporting preserved decisions against shifted newKbliBuf writes to shifted Excel rows in Sheet1 & compact Sudah Diperiksa
@@ -1860,6 +1884,7 @@ test("Full backup/restore cycle (cadangkan -> ubah/hapus -> pulihkan) restores e
         alasan: "Sesuai toko kelontong",
         sync_konfirmasi: true,
         target_sheet: "G,H",
+        settled_in_excel: true,
         updated_by_name: "ega",
         updated_at: "2026-12-08T02:00:00.000Z",
       },
@@ -1875,6 +1900,7 @@ test("Full backup/restore cycle (cadangkan -> ubah/hapus -> pulihkan) restores e
         alasan: "Sesuai",
         sync_konfirmasi: false,
         target_sheet: "",
+        settled_in_excel: false,
         updated_by_name: "diana",
         updated_at: "2026-12-08T03:00:00.000Z",
       },
@@ -2052,7 +2078,8 @@ test("Full backup/restore cycle (cadangkan -> ubah/hapus -> pulihkan) restores e
         db.kbli_decisions.push({
           row_key: params[0], satker: params[1], assignment_id: params[2], index1: params[3],
           status_verifikasi: params[4], kategori_final: params[5], kbli_final: params[6], remark_code: params[7],
-          alasan: params[8], sync_konfirmasi: params[9], target_sheet: params[10], updated_by_name: params[11], updated_at: params[12],
+          alasan: params[8], sync_konfirmasi: params[9], target_sheet: params[10], settled_in_excel: params[11],
+          updated_by_name: params[12], updated_at: params[13],
         });
       } else if (s.startsWith("INSERT INTO ekstrim_decisions ")) {
         db.ekstrim_decisions.push({
@@ -2065,7 +2092,8 @@ test("Full backup/restore cycle (cadangkan -> ubah/hapus -> pulihkan) restores e
           id_assignment: params[10], index_1: params[11], code_identity: params[12], nama_usaha: params[13],
           ub_umkm: params[14], variabel: params[15], deskripsi: params[16], nilai_usulan: parseJson(params[17]),
           tindak_lanjut: params[18], keterangan: params[19], kategori: params[20], kbli: params[21],
-          nilai_asal: params[22] === null ? null : parseJson(params[22]), updated_by_name: params[23], updated_at: params[24],
+          nilai_asal: params[22] === null ? null : parseJson(params[22]), settled_in_excel: params[23],
+          updated_by_name: params[24], updated_at: params[25],
         });
       } else if (s.startsWith("INSERT INTO ipas_drafts ")) {
         db.ipas_drafts.push({
@@ -2152,7 +2180,10 @@ test("Full backup/restore cycle (cadangkan -> ubah/hapus -> pulihkan) restores e
   const afterCounts = Object.fromEntries(BACKUP_TABLE_NAMES.map((tbl) => [tbl, db[tbl].length]));
   assert.deepEqual(afterCounts, expectedCounts);
   assert.equal(db.kbli_decisions[0].kbli_final, "47111");
+  assert.equal(db.kbli_decisions[0].settled_in_excel, true);
+  assert.equal(db.kbli_decisions[1].settled_in_excel, false);
   assert.equal(db.konfirmasi_drafts[0].nilai_asal, "47211");
+  assert.equal(db.konfirmasi_drafts[0].settled_in_excel, false);
   assert.ok(Buffer.compare(db.source_files[0].file_bytes, sampleBytes) === 0, "Binary file_bytes restored bit-for-bit");
   assert.ok(Buffer.compare(decodeBackupSourceFileBytes(snapshotObj.tables.source_files[0]), sampleBytes) === 0);
 

@@ -409,7 +409,7 @@ export async function exportVerifiedKbliBuffer(srcBuffer, records, decisions, op
   let updatedCount = 0;
   for (const rec of records) {
     const dec = decisions?.[rec.row_key];
-    if (!dec) continue;
+    if (!dec || dec.settled_in_excel) continue;
     const rIdx = rec.excel_row;
     const status = dec.status_verifikasi || "Sudah Verifikasi";
     const katFinal = normalizeCategory(dec.kategori_final || rec.kategori_asal);
@@ -456,7 +456,7 @@ export async function exportVerifiedKbliBuffer(srcBuffer, records, decisions, op
   let outRowIdx = 2;
   for (const rec of records) {
     const dec = decisions?.[rec.row_key];
-    if (!dec) continue;
+    if (!dec || dec.settled_in_excel) continue;
     const srcRow = ws.getRow(rec.excel_row);
     const dstRow = reviewedWs.getRow(outRowIdx);
 

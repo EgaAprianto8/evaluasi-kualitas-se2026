@@ -115,7 +115,7 @@ export default function HomePage() {
             </div>
             <div className="mt-1 text-xs text-slate-500">
               {teamProgress.excelKbli > 0
-                ? `${fmtRp(teamProgress.excelKbli)} di Excel OneDrive + ${fmtRp(teamProgress.checkedKbli)} di website`
+                ? `${fmtRp(teamProgress.checkedKbli)} oleh tim + ${fmtRp(teamProgress.excelKbli)} Excel lainnya`
                 : "Usaha sudah dicek di penyimpanan tim"}
             </div>
           </Link>
@@ -278,7 +278,7 @@ export default function HomePage() {
               </div>
               {teamProgress.excelKbli > 0 && (
                 <div className="text-[11px] text-slate-500">
-                  {fmtRp(teamProgress.excelKbli)} sudah di Excel OneDrive · {fmtRp(teamProgress.checkedKbli)} dikerjakan di website
+                  {fmtRp(teamProgress.checkedKbli)} dikerjakan pemegang akun · {fmtRp(teamProgress.excelKbli)} sudah di Excel lainnya
                 </div>
               )}
             </div>

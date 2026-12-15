@@ -854,6 +854,7 @@ export function SessionProvider({ children }) {
         alasan: req.alasan || "",
         sync_konfirmasi: req.sync_konfirmasi !== false,
         target_sheet: req.target_sheet || "",
+        settled_in_excel: false,
         updated_by_name: actor,
         updated_at: nowIso,
       };
@@ -935,7 +936,10 @@ export function SessionProvider({ children }) {
     async (rowKeys = []) => {
       const actor = normalizeActorName(actorName);
       const keys = Array.from(new Set((rowKeys || []).map((k) => String(k)).filter(Boolean))).filter(
-        (k) => !isOwnedByOtherActor(kbliDecisions[k]?.updated_by_name, actor)
+        (k) =>
+          kbliDecisions[k] &&
+          !kbliDecisions[k]?.settled_in_excel &&
+          !isOwnedByOtherActor(kbliDecisions[k]?.updated_by_name, actor)
       );
       if (keys.length === 0) return { deleted: 0 };
       const prevKbli = kbliDecisions;
@@ -1019,6 +1023,7 @@ export function SessionProvider({ children }) {
           remark_code: isSame ? "#DC_00" : "#DC_01",
           alasan: reasonText,
           sync_konfirmasi: !isSame,
+          settled_in_excel: false,
           updated_by_name: actor,
           updated_at: nowIso,
         };
@@ -1152,6 +1157,7 @@ export function SessionProvider({ children }) {
           remark_code: isSame ? "#DC_00" : "#DC_01",
           alasan: rec.rec_reason || "",
           sync_konfirmasi: !isSame && syncKonfirmasi,
+          settled_in_excel: false,
           updated_by_name: actor,
           updated_at: nowIso,
         };
@@ -2156,7 +2162,8 @@ export function SessionProvider({ children }) {
         .map((r) => r.id_assignment)
         .filter(Boolean)
     );
-    const draftAids = new Set(konfirmasiDrafts.map((d) => d.id_assignment).filter(Boolean));
+    const pendingKonfDrafts = konfirmasiDrafts.filter((d) => !d?.settled_in_excel);
+    const draftAids = new Set(pendingKonfDrafts.map((d) => d.id_assignment).filter(Boolean));
     const draftOwnersBySourceKey = new Map();
     const draftOwnersByAid = new Map();
     for (const d of konfirmasiDrafts) {
@@ -2183,6 +2190,10 @@ export function SessionProvider({ children }) {
     }));
 
     const activeKbliReviewed = countActiveKbliReviewed(kRecs, kbliDecisions);
+    const kbliPendingExportCount = kRecs.reduce((acc, r) => {
+      const dec = kbliDecisions[r.row_key];
+      return acc + (dec && !dec.settled_in_excel ? 1 : 0);
+    }, 0);
 
     return {
       satker: SATKER_CODE,
@@ -2196,6 +2207,7 @@ export function SessionProvider({ children }) {
       kbli: {
         ...(kbliData.summary || {}),
         reviewed_in_session: activeKbliReviewed,
+        pending_export_count: kbliPendingExportCount,
       },
       ntb: ntbData.summary || {},
       ekstrim: ekstrimData.summary || {},
@@ -2207,7 +2219,7 @@ export function SessionProvider({ children }) {
       konfirmasi: {
         existing_total: konfirmasiData.total_existing_rows || 0,
         existing_3206: konfirmasiData.tasik_existing_rows || 0,
-        drafts_count: konfirmasiDrafts.length,
+        drafts_count: pendingKonfDrafts.length,
         sheets: PJK_SHEETS,
       },
       constants: {
