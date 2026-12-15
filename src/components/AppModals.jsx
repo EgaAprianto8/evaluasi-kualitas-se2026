@@ -892,7 +892,7 @@ export function SourceConfirmModal() {
               <div className="flex items-start gap-2">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                 <div>
-                  Mengganti file sumber akan memperbarui dataset tim secara langsung dan membersihkan entri keputusan lama yang barisnya sudah tidak ada pada rilis terbaru. Disarankan mengunduh <b>Cadangan Snapshot JSON</b> terlebih dahulu jika ragu.
+                  Mengganti file sumber akan memperbarui data tim secara langsung, otomatis memperbaiki ID penugasan jika ada kesalahan edit Excel, dan menyelaraskan progres yang sudah terisi pada file terbaru. Disarankan mengunduh <b>Cadangan Snapshot JSON</b> terlebih dahulu jika ragu.
                 </div>
               </div>
             </div>

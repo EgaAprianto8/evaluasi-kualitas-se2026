@@ -4,7 +4,12 @@ import path from "node:path";
 import test from "node:test";
 import ExcelJS from "exceljs";
 
-import { detectInputKindByFilename, EXPORT_DUPLICATE_WARN_HOURS } from "../src/lib/engines/constants.js";
+import {
+  detectInputKindByFilename,
+  EXPORT_DUPLICATE_WARN_HOURS,
+  IPAS_ONEDRIVE_URL,
+  SE2026_PORTAL_LINKS,
+} from "../src/lib/engines/constants.js";
 import {
   buildExportFileName,
   canActorManageBatch,
@@ -17,7 +22,13 @@ import {
 } from "../src/lib/exportBatchUtils.js";
 import { normalizeKbli, routeKbliToPjkSheet } from "../src/lib/engines/common.js";
 import { formatKbliKonfirmasiDeskripsi, inferPreferredCategory, searchMasterKbli, searchMasterKbliMulti } from "../src/lib/engines/kbliMaster.js";
-import { parseKbliWorkbook, exportVerifiedKbliBuffer } from "../src/lib/engines/kbliEngine.js";
+import {
+  KBLI_ENGINE_VERSION,
+  parseKbliWorkbook,
+  exportVerifiedKbliBuffer,
+  repairKbliWorkbookBufferIfNeeded,
+  sanitizeKbliAssignmentId,
+} from "../src/lib/engines/kbliEngine.js";
 import {
   buildDefaultIpasRule,
   buildEkstrimVariableDeskripsi,
@@ -27,7 +38,7 @@ import {
   parseEkstrimWorkbook,
   simulateHealthyFix,
 } from "../src/lib/engines/ntbEkstrimEngine.js";
-import { parseIpasWorkbook, exportIpasBuffer } from "../src/lib/engines/ipasEngine.js";
+import { IPAS_ENGINE_VERSION, parseIpasWorkbook, exportIpasBuffer } from "../src/lib/engines/ipasEngine.js";
 import { parseDashboardWorkbook } from "../src/lib/engines/dashboardEngine.js";
 import { parseKonfirmasiWorkbook, exportKonfirmasiBuffer } from "../src/lib/engines/konfirmasiEngine.js";
 import { createSessionToken, verifyCredentials, verifySessionToken } from "../src/lib/auth.js";
@@ -301,8 +312,9 @@ test("Real 3206 Excel files parse and export cleanly in browser engine (if local
   assert.equal(dRes.row_3278_kota.kode, "3278");
 
   // Round-trip 2-sheet KBLI export: Sheet 1 preserves original template & row positions without adding columns, Sheet 2 keeps only reviewed rows
-  const firstRec = kRes.records[0];
-  const secondRec = kRes.records[1];
+  const firstRec = kRes.records.find((r) => !r.kbli_final_excel) || kRes.records[0];
+  const secondRec =
+    kRes.records.find((r) => !r.kbli_final_excel && r.row_key !== firstRec.row_key) || kRes.records[1];
   const sampleDec = {
     [firstRec.row_key]: {
       status_verifikasi: "Sudah Verifikasi (Usulan)",
@@ -1775,8 +1787,15 @@ test("Konfirmasi Excel export normalizes messy template rows across all 9 PJK sh
     // Verify clean conditional formatting ranges
     assert.equal(ws.conditionalFormattings.length, 2, `${sn} must have exactly 2 clean CF blocks`);
 
-    // Verify rows 3..12 styling, alignment, fills, font, numFmt, and Col A formula
-    for (let r = 3; r <= 12; r += 1) {
+    // Locate the first newly-written draft row on this sheet and inspect it + next empty normalized rows
+    let startRow = 3;
+    for (let r = 3; r <= ws.rowCount; r += 1) {
+      if (String(ws.getCell(r, 10).value || "").startsWith("TOKO TEST ")) {
+        startRow = r;
+        break;
+      }
+    }
+    for (let r = startRow; r <= startRow + 9; r += 1) {
       assert.equal(ws.getCell(r, 1).value?.formula, `IF(COUNTA(B${r}:P${r})=0,"",ROW()-2)`);
       assert.equal(ws.getCell(r, 1).value?.sharedFormula, undefined);
       assert.equal(ws.getCell(r, 14).alignment?.horizontal, "left", `${sn} N${r} left aligned`);
@@ -2255,4 +2274,189 @@ test("Home bottom blocks check backup staleness (>1 day), team progress (hiding 
   ]);
   assert.equal(recent.length, 5);
   assert.equal(recent[0].count, 2);
+});
+
+test("IPAS parser extracts real http(s) hyperlinks cleanly and never leaves filename-only 404 hrefs", async () => {
+  assert.equal(SE2026_PORTAL_LINKS.kbli, "https://s.bps.go.id/32_KualitasSE2026/i/73");
+  assert.equal(SE2026_PORTAL_LINKS.konfirmasi, "https://s.bps.go.id/32_KualitasSE2026/i/129");
+  assert.equal(SE2026_PORTAL_LINKS.ipas, "https://s.bps.go.id/32_KualitasSE2026/i/189");
+  assert.ok(IPAS_ONEDRIVE_URL.startsWith("https://license365bps-my.sharepoint.com/"));
+
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Sheet1");
+  ws.addRow(["no", "nama", "Satker", "deskripsi", "Variabel", "rule", "Link data (di isi oleh tim IT)", "Tim Eksplorasi"]);
+  ws.addRow([
+    1,
+    "Feza",
+    3215,
+    "Tenaga kerja >= 15jt",
+    "R24",
+    "tk >= 15000000",
+    {
+      text: "No 1. IPAS_TK_15juta_Jabar_3Des2026.xlsx",
+      hyperlink: "https://license365bps-my.sharepoint.com/:x:/g/personal/example/IQC1",
+    },
+    "Satria",
+  ]);
+  ws.addRow([
+    2,
+    "Hendy",
+    3200,
+    "Missing value",
+    "R26",
+    "missing",
+    {
+      richText: [
+        { text: "Daftar A:\n" },
+        { text: "https://license365bps-my.sharepoint.com/:x:/g/personal/example/IQA1\n\n" },
+        { text: "Daftar B:\n" },
+        { text: "https://license365bps-my.sharepoint.com/:x:/g/personal/example/IQA2" },
+      ],
+    },
+    "Satria",
+  ]);
+  ws.addRow([3, "Dewi", 3206, "Masih diproses", "semua variabel", "rule", "Menunggu tim IT", "Asep"]);
+  ws.addRow([4, "Ika", 3206, "Kosong", "semua variabel", "rule", null, null]);
+
+  const parsed = await parseIpasWorkbook(await wb.xlsx.writeBuffer());
+  assert.equal(parsed.summary.engine_version, IPAS_ENGINE_VERSION);
+  assert.equal(parsed.count_3206, 2);
+
+  assert.equal(parsed.existing[0].link_data, "https://license365bps-my.sharepoint.com/:x:/g/personal/example/IQC1");
+  assert.equal(parsed.existing[0].link_label, "No 1. IPAS_TK_15juta_Jabar_3Des2026.xlsx");
+  assert.equal(parsed.existing[0].has_result, true);
+
+  assert.equal(parsed.existing[1].links.length, 2);
+  assert.equal(parsed.existing[1].link_data, "https://license365bps-my.sharepoint.com/:x:/g/personal/example/IQA1");
+
+  // Non-URL display text must NEVER become a relative 404 href
+  assert.equal(parsed.existing[2].link_data, "");
+  assert.equal(parsed.existing[2].links.length, 0);
+  assert.equal(parsed.existing[2].link_label, "Menunggu tim IT");
+  assert.equal(parsed.existing[2].has_result, true);
+
+  assert.equal(parsed.existing[3].link_data, "");
+  assert.equal(parsed.existing[3].has_result, false);
+
+  const realIpasPath = path.join(INPUT_DIR, "Permintaan_Eksplorasi_data_IPAS.xlsx");
+  if (fs.existsSync(realIpasPath)) {
+    const realParsed = await parseIpasWorkbook(fs.readFileSync(realIpasPath));
+    assert.equal(realParsed.summary.engine_version, IPAS_ENGINE_VERSION);
+    for (const row of realParsed.existing) {
+      if (row.link_data) assert.match(row.link_data, /^https?:\/\//i);
+      for (const u of row.links || []) assert.match(u, /^https?:\/\//i);
+    }
+  }
+});
+
+test("KBLI auto-repair fixes Excel AB181 UUID corruptions during parse/upload and hides Excel-verified rows from PENDING", async () => {
+  // 1. Canonical & corrupted UUID sanitization
+  assert.deepEqual(sanitizeKbliAssignmentId("0635bfeb-9cd4-400c-8AB181-735b802d456c"), {
+    aid: "0635bfeb-9cd4-400c-8ab2-735b802d456c",
+    repaired: true,
+  });
+  assert.deepEqual(sanitizeKbliAssignmentId("0635bfeb-9cd4-400c-8ab2-735b802d456c"), {
+    aid: "0635bfeb-9cd4-400c-8ab2-735b802d456c",
+    repaired: false,
+  });
+  assert.deepEqual(sanitizeKbliAssignmentId("AID-FMT-0-1"), {
+    aid: "AID-FMT-0-1",
+    repaired: false,
+  });
+
+  // 2. Build minimal KBLI workbook with 1 corrupted UUID + 1 Excel-verified row (status still "Belum Verifikasi")
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Sheet1");
+  const header = new Array(28).fill("");
+  header[0] = "Assignment ID";
+  header[1] = "Index 1";
+  header[2] = "Nama Usaha";
+  header[6] = "Kategori Asal";
+  header[7] = "KBLI Asal";
+  header[24] = "Status Verifikasi";
+  header[26] = "Kategori Final";
+  header[27] = "KBLI Final";
+  ws.addRow(header);
+
+  const row1 = new Array(28).fill("");
+  row1[0] = "0635bfeb-9cd4-400c-8AB181-735b802d456c";
+  row1[1] = "1";
+  row1[2] = "TOKO CORRUPT UUID";
+  row1[6] = "G";
+  row1[7] = "47111";
+  row1[24] = "Belum Verifikasi";
+  ws.addRow(row1);
+
+  const row2 = new Array(28).fill("");
+  row2[0] = "00947f28-c92e-491c-9bcd-f7b182dfd41e";
+  row2[1] = "2001";
+  row2[2] = "SUDAH DI EXCEL";
+  row2[6] = "G";
+  row2[7] = "47779";
+  row2[24] = "Belum Verifikasi";
+  row2[26] = "G";
+  row2[27] = "47729";
+  ws.addRow(row2);
+
+  const rawBuf = await wb.xlsx.writeBuffer();
+  const parsedRaw = await parseKbliWorkbook(rawBuf);
+  assert.equal(parsedRaw.summary.engine_version, KBLI_ENGINE_VERSION);
+  assert.equal(parsedRaw.summary.repaired_uuid_count, 1);
+  assert.equal(parsedRaw.records[0].assignment_id, "0635bfeb-9cd4-400c-8ab2-735b802d456c");
+  assert.equal(parsedRaw.records[0].row_key, "0635bfeb-9cd4-400c-8ab2-735b802d456c|1");
+
+  // Buffer repair writes clean UUID into Sheet1 Col 1 so second parse reports 0 remaining corruptions
+  const rep = await repairKbliWorkbookBufferIfNeeded(rawBuf);
+  assert.equal(rep.repairedCount, 1);
+  const parsedClean = await parseKbliWorkbook(rep.buffer);
+  assert.equal(parsedClean.summary.repaired_uuid_count, 0);
+  assert.equal(parsedClean.records[0].row_key, "0635bfeb-9cd4-400c-8ab2-735b802d456c|1");
+
+  // Row with kbli_final_excel filled is excluded from PENDING even if Col 25 says "Belum Verifikasi"
+  const tabCounts = countKbliReviewTabs(parsedClean.records, "ega");
+  assert.deepEqual(tabCounts, {
+    ALL: 2,
+    PENDING: 1,
+    MY_REVIEWED: 0,
+    REVIEWED: 0,
+    CHANGED: 0,
+    KEPT: 0,
+  });
+
+  // Monitor Progress & Home team progress combine Excel-verified + active website decisions without double counting
+  const webDecision = {
+    "0635bfeb-9cd4-400c-8ab2-735b802d456c|1": {
+      status_verifikasi: "Sudah Verifikasi (Usulan)",
+      kategori_final: "G",
+      kbli_final: "47112",
+      updated_by_name: "ega",
+    },
+  };
+  const mon = buildProgressMonitor({
+    teamActors: [{ name: "ega" }],
+    currentActor: "ega",
+    kbliRecords: parsedClean.records,
+    kbliDecisions: webDecision,
+  });
+  assert.equal(mon.overview.kbli_total, 2);
+  assert.equal(mon.overview.kbli_reviewed, 1);
+  assert.equal(mon.overview.kbli_excel_reviewed, 1);
+  assert.equal(mon.overview.kbli_combined_reviewed, 2);
+  assert.equal(mon.overview.kbli_combined_pct, 100);
+  const catG = mon.categories.find((c) => c.kategori === "G");
+  assert.equal(catG.reviewed, 1);
+  assert.equal(catG.excel_reviewed, 1);
+  assert.equal(catG.combined_reviewed, 2);
+  assert.equal(catG.pending, 0);
+
+  const homeProg = buildHomeTeamProgress({
+    teamActors: [{ name: "ega" }],
+    currentActor: "ega",
+    kbliRecords: parsedClean.records,
+    kbliDecisions: webDecision,
+  });
+  assert.equal(homeProg.checkedKbli, 1);
+  assert.equal(homeProg.excelKbli, 1);
+  assert.equal(homeProg.combinedCheckedKbli, 2);
+  assert.equal(homeProg.combinedPct, 100);
 });

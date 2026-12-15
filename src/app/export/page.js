@@ -11,6 +11,7 @@ import { isOwnedByOtherActor } from "@/lib/syncState";
 import { fmtDraftNilai, fmtWib } from "@/lib/formatters";
 import Badge from "@/components/Badge";
 import ExportHistoryTab from "@/components/ExportHistoryTab";
+import { ActionCardSkeleton, PanelSkeleton } from "@/components/LoadingSkeleton";
 import Modal from "@/components/Modal";
 import TablePagination from "@/components/TablePagination";
 
@@ -68,7 +69,7 @@ function KbliInfoBox({ info, tone = "slate" }) {
 }
 
 export default function ExportPage() {
-  const { summary, deleteKonfirmasiDraft, triggerExport, loadSingleSlotFile } = useSession();
+  const { summary, loading, deleteKonfirmasiDraft, triggerExport, loadSingleSlotFile } = useSession();
   const [activeTab, setActiveTab] = useState("export");
   const [selectedSheet, setSelectedSheet] = useState("");
   const [showExisting, setShowExisting] = useState(false);
@@ -188,7 +189,7 @@ export default function ExportPage() {
       ) : (
         <>
 
-      {!hasKonfTemplate && (
+      {!loading && !hasKonfTemplate && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-orange-200 bg-orange-50/70 p-4 text-xs">
           <div className="text-slate-700">
             <span className="font-semibold text-slate-900">Template Konfirmasi Data belum dimuat.</span>{" "}
@@ -227,34 +228,41 @@ export default function ExportPage() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5">
-          <div>
-            <div className="text-sm font-semibold text-slate-900">1. File Konfirmasi Data</div>
-            <p className="mt-1 text-xs text-slate-500">
-              {allDrafts.length} baris baru otomatis dipisahkan per sheet sektor.
-            </p>
-          </div>
-          <div className="space-y-2">
-            <button
-              type="button"
-              onClick={() => triggerExport("konfirmasi")}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-orange-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-orange-700"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Unduh Konfirmasi Data (.xlsx)
-            </button>
-            <a
-              href={SE2026_PORTAL_LINKS.konfirmasi}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-800"
-            >
-              Buka 06.Usulan Perbaikan (Portal)
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          </div>
+      {loading ? (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <ActionCardSkeleton />
+          <ActionCardSkeleton />
+          <ActionCardSkeleton />
         </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5">
+            <div>
+              <div className="text-sm font-semibold text-slate-900">1. File Konfirmasi Data</div>
+              <p className="mt-1 text-xs text-slate-500">
+                {allDrafts.length} baris baru otomatis dipisahkan per sheet sektor.
+              </p>
+            </div>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => triggerExport("konfirmasi")}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-orange-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-orange-700"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Unduh Konfirmasi Data (.xlsx)
+              </button>
+              <a
+                href={SE2026_PORTAL_LINKS.konfirmasi}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-800"
+              >
+                Buka 06.Usulan Perbaikan (Portal)
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          </div>
 
         <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5">
           <div>
@@ -316,7 +324,8 @@ export default function ExportPage() {
             </a>
           </div>
         </div>
-      </div>
+        </div>
+      )}
 
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -367,7 +376,9 @@ export default function ExportPage() {
           </div>
         </div>
 
-        {drafts.length === 0 ? (
+        {loading && drafts.length === 0 ? (
+          <PanelSkeleton rows={4} />
+        ) : drafts.length === 0 ? (
           <p className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-xs text-slate-400">
             Belum ada draft baru. Perubahan dari menu Cek KBLI maupun Per Usaha (Ekstrim &amp; IPAS) otomatis masuk ke sini.
           </p>

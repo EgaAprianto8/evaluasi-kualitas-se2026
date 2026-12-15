@@ -2,17 +2,20 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Download, Edit3, Info, Plus, Trash2, Upload } from "lucide-react";
+import { ArrowRight, Download, Edit3, ExternalLink, Info, Plus, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/context/SessionContext";
+import { IPAS_ONEDRIVE_URL } from "@/lib/engines/constants";
 import { isOwnedByOtherActor } from "@/lib/syncState";
 import Badge from "@/components/Badge";
 import IpasRequestModal from "@/components/IpasRequestModal";
+import { PanelSkeleton } from "@/components/LoadingSkeleton";
 import TablePagination from "@/components/TablePagination";
 
 export default function IpasPage() {
   const {
     summary,
+    loading,
     addIpasDraft,
     updateIpasDraft,
     deleteIpasDraft,
@@ -86,7 +89,15 @@ export default function IpasPage() {
           </p>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <a
+            href={IPAS_ONEDRIVE_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <ExternalLink className="h-3.5 w-3.5" /> Buka OneDrive IPAS
+          </a>
           <button
             type="button"
             onClick={openCreateModal}
@@ -150,7 +161,9 @@ export default function IpasPage() {
           Antrean Permintaan Baru Tim 3206 ({drafts.length})
         </h2>
 
-        {drafts.length === 0 ? (
+        {loading && drafts.length === 0 ? (
+          <PanelSkeleton rows={2} />
+        ) : drafts.length === 0 ? (
           <p className="rounded-xl border border-dashed border-slate-200 py-6 text-center text-xs text-slate-400">
             Belum ada antrean baru. Anda bisa klik <b>Buat Permintaan</b> di atas atau pilih KBLI di menu{" "}
             <b>Nilai Minus &amp; Data Ekstrim</b>.
@@ -281,15 +294,22 @@ export default function IpasPage() {
                     </td>
                     <td className="max-w-md px-4 py-3 align-top text-slate-600">{row.rule || "-"}</td>
                     <td className="px-4 py-3 align-top">
-                      {row.link_data ? (
-                        <a
-                          href={row.link_data}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-medium text-blue-600 hover:underline"
-                        >
-                          Lihat Hasil
-                        </a>
+                      {row.has_result || row.link_data || row.link_label ? (
+                        <div className="flex flex-col items-start gap-1">
+                          <a
+                            href={IPAS_ONEDRIVE_URL}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Buka folder OneDrive (04. Usulan Eksplorasi Ipas)"
+                            className="inline-flex items-center gap-1 font-medium text-blue-600 hover:underline"
+                          >
+                            <span>Buka OneDrive</span>
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                          {row.tim_eksplorasi && !/^https?:\/\//i.test(row.tim_eksplorasi) && (
+                            <span className="text-[11px] text-slate-500">Tim IT: {row.tim_eksplorasi}</span>
+                          )}
+                        </div>
                       ) : (
                         <span className="text-slate-400">Belum tersedia</span>
                       )}

@@ -26,7 +26,49 @@ function parseRule13bAllowed(ketError) {
 }
 
 const GENAI_RANK_PRIORS = [1400, 480, 320, 220, 150];
-export const KBLI_ENGINE_VERSION = 3;
+export const KBLI_ENGINE_VERSION = 4;
+
+const UUID_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Sanitizes Excel-corrupted Assignment UUIDs (e.g. accidental Find/Replace "ab2" -> "AB181") automatically. */
+export function sanitizeKbliAssignmentId(rawId) {
+  const cleaned = String(rawId ?? "").replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
+  if (!cleaned) return { aid: "", repaired: false };
+  if (UUID_LIKE_RE.test(cleaned)) {
+    return { aid: cleaned.toLowerCase(), repaired: false };
+  }
+  if (cleaned.includes("AB181")) {
+    const candidate = cleaned.replaceAll("AB181", "ab2");
+    if (UUID_LIKE_RE.test(candidate)) {
+      return { aid: candidate.toLowerCase(), repaired: true };
+    }
+  }
+  return { aid: cleaned, repaired: false };
+}
+
+/** Rewrites Sheet1 Column A in-place when corrupted Assignment IDs are recoverable, returning a clean Excel buffer. */
+export async function repairKbliWorkbookBufferIfNeeded(srcBuffer) {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(srcBuffer);
+  const ws = wb.getWorksheet("Sheet1") || wb.getWorksheet(1);
+  if (!ws) return { buffer: srcBuffer, repairedCount: 0 };
+
+  let repairedCount = 0;
+  ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    if (rowNumber === 1) return;
+    const cell = row.getCell(1);
+    const { aid, repaired } = sanitizeKbliAssignmentId(unwrapCell(cell.value));
+    if (repaired) {
+      cell.value = aid;
+      cell.numFmt = "@";
+      repairedCount += 1;
+    }
+  });
+
+  if (repairedCount === 0) return { buffer: srcBuffer, repairedCount: 0 };
+  const buffer = await wb.xlsx.writeBuffer();
+  return { buffer, repairedCount };
+}
 
 export async function parseKbliWorkbook(arrayBuffer) {
   const wb = new ExcelJS.Workbook();
@@ -45,6 +87,7 @@ export async function parseKbliWorkbook(arrayBuffer) {
     belum_verifikasi: 0,
     sudah_verifikasi_excel: 0,
     invalid_asal: 0,
+    repaired_uuid_count: 0,
   };
 
   ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
@@ -53,7 +96,8 @@ export async function parseKbliWorkbook(arrayBuffer) {
     for (let c = 1; c <= 28; c += 1) vals.push(unwrapCell(row.getCell(c).value));
     if (!vals.some((v) => v !== null && String(v).trim() !== "")) return;
 
-    const aid = String(vals[0] ?? "").trim();
+    const { aid, repaired: aidRepaired } = sanitizeKbliAssignmentId(vals[0]);
+    if (aidRepaired) summary.repaired_uuid_count += 1;
     const idx1 = String(vals[1] ?? "").trim();
     const rowKey = `${aid}|${idx1}`;
     const namaUsaha = String(vals[2] ?? "").trim();
@@ -371,6 +415,12 @@ export async function exportVerifiedKbliBuffer(srcBuffer, records, decisions, op
     const katFinal = normalizeCategory(dec.kategori_final || rec.kategori_asal);
     const kbliFinal = normalizeKbli(dec.kbli_final || rec.kbli_asal);
 
+    const { aid: cleanAid, repaired } = sanitizeKbliAssignmentId(unwrapCell(ws.getCell(rIdx, 1).value));
+    if (repaired) {
+      const cAid = ws.getCell(rIdx, 1);
+      cAid.value = cleanAid;
+      cAid.numFmt = "@";
+    }
     const cStatus = ws.getCell(rIdx, 25);
     cStatus.value = status;
     cStatus.numFmt = "@";

@@ -30,6 +30,7 @@ import {
 import { isSameActor } from "@/lib/syncState";
 import { fmtPct, fmtRelativeAge, fmtRp, fmtWib } from "@/lib/formatters";
 import Badge from "@/components/Badge";
+import { PanelSkeleton, StatCardSkeleton } from "@/components/LoadingSkeleton";
 import Modal from "@/components/Modal";
 import TablePagination from "@/components/TablePagination";
 
@@ -178,7 +179,7 @@ function ActorDetailPanel({ actor, onFilterLogs }) {
 }
 
 function MonitorProgressContent() {
-  const { summary, teamActors, actorName, refreshFromNeon } = useSession();
+  const { summary, loading, teamActors, actorName, refreshFromNeon } = useSession();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -269,7 +270,7 @@ function MonitorProgressContent() {
 
   const displayedCategories = useMemo(() => {
     if (!onlyActiveCats) return monitor.categories;
-    return monitor.categories.filter((c) => c.reviewed > 0);
+    return monitor.categories.filter((c) => (c.combined_reviewed ?? c.reviewed) > 0);
   }, [monitor.categories, onlyActiveCats]);
 
   const filteredLogs = useMemo(() => {
@@ -319,52 +320,69 @@ function MonitorProgressContent() {
       </div>
 
       {/* 4 Kartu Ringkasan Tim */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Pemegang Akun</span>
-            <Users className="h-4 w-4 text-slate-400" />
-          </div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">{overview.total_actors} akun</div>
-          <div className="mt-1 text-xs text-slate-500">
-            Aktif hari ini: <b className="text-emerald-700">{overview.active_actors_today} akun</b>
-          </div>
+      {loading ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
         </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5">
+            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+              <span>Pemegang Akun</span>
+              <Users className="h-4 w-4 text-slate-400" />
+            </div>
+            <div className="mt-2 text-2xl font-bold text-slate-900">{overview.total_actors} akun</div>
+            <div className="mt-1 text-xs text-slate-500">
+              Aktif hari ini: <b className="text-emerald-700">{overview.active_actors_today} akun</b>
+            </div>
+          </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Total Cek KBLI Tim</span>
-            <Tags className="h-4 w-4 text-orange-500" />
+          <div className="rounded-2xl border border-slate-200 bg-white p-5">
+            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+              <span>Total Cek KBLI Tim</span>
+              <Tags className="h-4 w-4 text-orange-500" />
+            </div>
+            <div className="mt-2 text-2xl font-bold text-slate-900">
+              {fmtRp(overview.kbli_combined_reviewed ?? overview.kbli_reviewed)}{" "}
+              <span className="text-sm font-normal text-slate-400">/ {fmtRp(overview.kbli_total)}</span>
+            </div>
+            <div className="mt-1 text-xs text-slate-500">
+              Tercapai:{" "}
+              <b className="text-orange-700">
+                {fmtPct((overview.kbli_combined_pct ?? overview.kbli_pct) / 100)}
+              </b>
+              {Number(overview.kbli_excel_reviewed || 0) > 0 && (
+                <span className="ml-1 text-slate-500">
+                  ({fmtRp(overview.kbli_excel_reviewed)} Excel + {fmtRp(overview.kbli_reviewed)} web)
+                </span>
+              )}
+            </div>
           </div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">
-            {fmtRp(overview.kbli_reviewed)}{" "}
-            <span className="text-sm font-normal text-slate-400">/ {fmtRp(overview.kbli_total)}</span>
-          </div>
-          <div className="mt-1 text-xs text-slate-500">
-            Tercapai: <b className="text-orange-700">{fmtPct(overview.kbli_pct / 100)}</b>
-          </div>
-        </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Draft Konfirmasi Data</span>
-            <FileCheck2 className="h-4 w-4 text-emerald-600" />
+          <div className="rounded-2xl border border-slate-200 bg-white p-5">
+            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+              <span>Draft Konfirmasi Data</span>
+              <FileCheck2 className="h-4 w-4 text-emerald-600" />
+            </div>
+            <div className="mt-2 text-2xl font-bold text-emerald-700">{fmtRp(overview.konfirmasi_total)} baris</div>
+            <div className="mt-1 text-xs text-slate-500">
+              Antrean IPAS: <b>{fmtRp(overview.ipas_drafts_total)}</b> · Hasil IPAS: <b>{overview.ipas_uploads_total} file</b>
+            </div>
           </div>
-          <div className="mt-2 text-2xl font-bold text-emerald-700">{fmtRp(overview.konfirmasi_total)} baris</div>
-          <div className="mt-1 text-xs text-slate-500">
-            Antrean IPAS: <b>{fmtRp(overview.ipas_drafts_total)}</b> · Hasil IPAS: <b>{overview.ipas_uploads_total} file</b>
-          </div>
-        </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Log Aktivitas Terbaru</span>
-            <Activity className="h-4 w-4 text-blue-600" />
+          <div className="rounded-2xl border border-slate-200 bg-white p-5">
+            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+              <span>Log Aktivitas Terbaru</span>
+              <Activity className="h-4 w-4 text-blue-600" />
+            </div>
+            <div className="mt-2 text-2xl font-bold text-slate-900">{fmtRp(overview.logs_count)}</div>
+            <div className="mt-1 text-xs text-slate-500">Tercatat otomatis di database tim</div>
           </div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">{fmtRp(overview.logs_count)}</div>
-          <div className="mt-1 text-xs text-slate-500">Tercatat otomatis di database tim</div>
         </div>
-      </div>
+      )}
 
       {/* Tab Halaman Monitor: Per Akun | Per Kategori | Riwayat Aktivitas */}
       <div
@@ -449,7 +467,9 @@ function MonitorProgressContent() {
       </div>
 
       {/* Tab 1: Progress per Pemegang Akun */}
-      {activeTab === "akun" && (
+      {loading ? (
+        <PanelSkeleton rows={6} />
+      ) : activeTab === "akun" && (
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -503,10 +523,16 @@ function MonitorProgressContent() {
           </div>
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600">
-            <span>
-              Total Cek KBLI:{" "}
+            <span title="Pekerjaan aktif di website yang belum masuk ke Excel OneDrive">
+              Cek KBLI Web:{" "}
               <b className="font-mono text-slate-900">{fmtRp(accountTable.teamTotals.kbli_total)}</b>
             </span>
+            {Number(overview.kbli_excel_reviewed || 0) > 0 && (
+              <span title="Baris yang sudah terisi di file Excel OneDrive terbaru tidak dihitung lagi ke beban akun">
+                Sudah di Excel:{" "}
+                <b className="font-mono text-teal-700">{fmtRp(overview.kbli_excel_reviewed)}</b>
+              </span>
+            )}
             <span>
               Konfirmasi:{" "}
               <b className="font-mono text-emerald-700">{fmtRp(accountTable.teamTotals.konfirmasi_total)}</b>
@@ -842,7 +868,7 @@ function MonitorProgressContent() {
       )}
 
       {/* Tab 2: Sebaran Progress KBLI per Kategori (A-V) */}
-      {activeTab === "kategori" && (
+      {!loading && activeTab === "kategori" && (
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -897,20 +923,33 @@ function MonitorProgressContent() {
                     <td className="px-3 py-3 align-top lg:min-w-[140px] xl:px-4">
                       <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
                         <span className="font-semibold text-slate-900">
-                          {fmtRp(cat.reviewed)} / {fmtRp(cat.total)}
+                          {fmtRp(cat.combined_reviewed ?? cat.reviewed)} / {fmtRp(cat.total)}
                         </span>
-                        <span className="text-slate-500">{fmtPct(cat.pct / 100)}</span>
+                        <span className="text-slate-500">{fmtPct((cat.combined_pct ?? cat.pct) / 100)}</span>
                       </div>
                       <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
                         <div
                           className="h-full rounded-full bg-emerald-500"
-                          style={{ width: `${cat.reviewed > 0 ? Math.max(3, cat.pct) : 0}%` }}
+                          style={{
+                            width: `${(cat.combined_reviewed ?? cat.reviewed) > 0 ? Math.max(3, cat.combined_pct ?? cat.pct) : 0}%`,
+                          }}
                         />
                       </div>
+                      {Number(cat.excel_reviewed || 0) > 0 && (
+                        <div className="mt-1 text-[10px] text-slate-500">
+                          Excel: {fmtRp(cat.excel_reviewed)} · Web: {fmtRp(cat.reviewed)}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-3 align-top xl:px-4">
                       {cat.actors.length === 0 ? (
-                        <span className="text-slate-400">Belum ada yang mengerjakan</span>
+                        cat.excel_reviewed > 0 ? (
+                          <span className="inline-flex items-center rounded-full border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-[11px] font-medium text-teal-800">
+                            Terisi di Excel OneDrive
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">Belum ada yang mengerjakan</span>
+                        )
                       ) : (
                         <div className="flex flex-wrap items-center gap-1.5">
                           {cat.actors.slice(0, 2).map((act) => (
@@ -962,7 +1001,7 @@ function MonitorProgressContent() {
       )}
 
       {/* Tab 3: Riwayat Aktivitas Tiap Pemegang Akun */}
-      {activeTab === "riwayat" && (
+      {!loading && activeTab === "riwayat" && (
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">

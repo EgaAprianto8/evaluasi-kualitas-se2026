@@ -12,9 +12,11 @@ import {
   countKbliDecisionBreakdown,
   countKbliReviewTabs,
   filterAndSortKbliRows,
+  isKbliExcelVerified,
   isOwnedByOtherActor,
 } from "@/lib/syncState";
 import Badge from "@/components/Badge";
+import { TableRowsSkeleton } from "@/components/LoadingSkeleton";
 import Modal from "@/components/Modal";
 import TablePagination from "@/components/TablePagination";
 
@@ -36,6 +38,7 @@ const DECISION_FILTERS = [
 export default function KbliPage() {
   const {
     summary,
+    loading,
     saveKbliDecision,
     deleteKbliDecision,
     deleteKbliDecisionsBatch,
@@ -69,6 +72,10 @@ export default function KbliPage() {
 
   const allRecords = summary?.datasets?.kbliRecords || [];
   const currentActor = summary?.actor_name || "";
+  const combinedReviewedCount = useMemo(
+    () => allRecords.reduce((acc, r) => acc + (r?.decision || isKbliExcelVerified(r) ? 1 : 0), 0),
+    [allRecords]
+  );
 
   const kbliCodeOptions = useMemo(() => {
     const counts = new Map();
@@ -309,8 +316,21 @@ export default function KbliPage() {
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-600">
-          Progres Tim: <b className="text-slate-900">{summary?.kbli?.reviewed_in_session || 0}</b> /{" "}
-          {summary?.kbli?.total || 0} usaha
+          {Number(summary?.kbli?.sudah_verifikasi_excel || 0) > 0 ? (
+            <>
+              Progres Tim:{" "}
+              <b className="text-slate-900">{combinedReviewedCount}</b>{" "}
+              / {summary?.kbli?.total || 0} usaha{" "}
+              <span className="text-slate-500">
+                ({summary.kbli.sudah_verifikasi_excel} Excel + {summary?.kbli?.reviewed_in_session || 0} web)
+              </span>
+            </>
+          ) : (
+            <>
+              Progres Tim: <b className="text-slate-900">{summary?.kbli?.reviewed_in_session || 0}</b> /{" "}
+              {summary?.kbli?.total || 0} usaha
+            </>
+          )}
         </div>
       </div>
 
@@ -585,6 +605,9 @@ export default function KbliPage() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {allRecords.length === 0 ? (
+                loading ? (
+                  <TableRowsSkeleton cols={6} rows={6} />
+                ) : (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
                     <div>Belum ada data KBLI yang dimuat di database.</div>
@@ -611,6 +634,7 @@ export default function KbliPage() {
                     </div>
                   </td>
                 </tr>
+                )
               ) : items.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
@@ -762,6 +786,22 @@ export default function KbliPage() {
                                 </span>
                               );
                             })()}
+                          </div>
+                        ) : isKbliExcelVerified(r) ? (
+                          <div className="flex flex-col items-start gap-1">
+                            <span
+                              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-800"
+                              title="Sudah terisi di file Excel OneDrive terbaru (otomatis melewati daftar Belum Diverifikasi)"
+                            >
+                              <span className="h-1.5 w-1.5 rounded-full bg-teal-500" />
+                              Excel: {r.kategori_final_excel || r.kategori_asal} {r.kbli_final_excel || r.kbli_asal}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 text-[10px] font-medium ${tier.cls}`}
+                            >
+                              <span className={`h-1.5 w-1.5 rounded-full ${tier.dot}`} />
+                              {tier.text}
+                            </span>
                           </div>
                         ) : (
                           <span

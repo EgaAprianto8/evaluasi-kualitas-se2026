@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { apiErrorResponse, requireApiActor } from "@/lib/apiUtils";
+import { repairKbliWorkbookBufferIfNeeded } from "@/lib/engines/kbliEngine";
 import { parseSourceWorkbookBySlot } from "@/lib/sourceParser";
 import { upsertSourceFile } from "@/lib/syncRepository";
 import { isValidSlot } from "@/lib/syncState";
@@ -27,9 +28,17 @@ export async function POST(request) {
     }
 
     const fileName = String(file.name || `${slot}.xlsx`);
-    const fileBytes = Buffer.from(await file.arrayBuffer());
+    let fileBytes = Buffer.from(await file.arrayBuffer());
+    let parsed = await parseSourceWorkbookBySlot(slot, fileBytes, fileName);
+    const autoRepairedCount = slot === "kbli" ? Number(parsed?.summary?.repaired_uuid_count || 0) : 0;
+    if (autoRepairedCount > 0) {
+      const repaired = await repairKbliWorkbookBufferIfNeeded(fileBytes);
+      if (repaired.repairedCount > 0) {
+        fileBytes = Buffer.from(repaired.buffer);
+        parsed = await parseSourceWorkbookBySlot(slot, fileBytes, fileName);
+      }
+    }
     const sha256 = crypto.createHash("sha256").update(fileBytes).digest("hex");
-    const parsed = await parseSourceWorkbookBySlot(slot, fileBytes, fileName);
 
     const saved = await upsertSourceFile({
       slot,
@@ -39,6 +48,7 @@ export async function POST(request) {
       sha256,
       parsed,
       actorName: auth.actor,
+      repairedUuidCount: autoRepairedCount,
     });
 
     const lightweightSlots = new Set(["ekstrim", "konfirmasi", "ipas", "dashboard"]);
@@ -47,6 +57,7 @@ export async function POST(request) {
       slot,
       file_name: fileName,
       file_sha256: sha256,
+      repaired_uuid_count: autoRepairedCount,
       ...(lightweightSlots.has(slot) ? { parsed } : {}),
       ...saved,
     });

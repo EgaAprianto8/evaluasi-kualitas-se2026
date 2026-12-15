@@ -1,7 +1,7 @@
 /** Pure progress aggregation per team account holder and KBLI category for the Monitor Progress view. */
 
 import { NTB_RATIO_RANGES } from "./engines/constants.js";
-import { cleanActorName, DEFAULT_ACTOR_NAME, isSameActor } from "./syncState.js";
+import { cleanActorName, DEFAULT_ACTOR_NAME, isKbliExcelVerified, isSameActor } from "./syncState.js";
 
 function shortCatLabel(kat) {
   const raw = NTB_RATIO_RANGES[kat]?.label || "";
@@ -41,14 +41,20 @@ export function buildProgressMonitor({
   const kbliByKey = new Map();
   const catTotals = new Map();
   const catChecked = new Map();
+  const catExcelChecked = new Map();
   const catActorCounts = new Map();
   const catLastAt = new Map();
+  let excelKbliReviewed = 0;
 
   for (const rec of kbliRecords || []) {
     if (!rec?.row_key) continue;
     kbliByKey.set(rec.row_key, rec);
     const baseCat = rec.kategori_asal || rec.rec_kategori || "Lainnya";
     catTotals.set(baseCat, (catTotals.get(baseCat) || 0) + 1);
+    if (!kbliDecisions?.[rec.row_key] && isKbliExcelVerified(rec)) {
+      excelKbliReviewed += 1;
+      catExcelChecked.set(baseCat, (catExcelChecked.get(baseCat) || 0) + 1);
+    }
   }
 
   const actorMap = new Map();
@@ -251,6 +257,8 @@ export function buildProgressMonitor({
     .map((kat) => {
       const total = catTotals.get(kat) || 0;
       const reviewed = catChecked.get(kat) || 0;
+      const excelReviewed = catExcelChecked.get(kat) || 0;
+      const combinedReviewed = reviewed + excelReviewed;
       const actors = Array.from((catActorCounts.get(kat) || new Map()).values()).sort(
         (a, b) => b.count - a.count || a.name.localeCompare(b.name)
       );
@@ -259,17 +267,23 @@ export function buildProgressMonitor({
         label: shortCatLabel(kat),
         total,
         reviewed,
-        pending: Math.max(0, total - reviewed),
+        excel_reviewed: excelReviewed,
+        combined_reviewed: combinedReviewed,
+        pending: Math.max(0, total - combinedReviewed),
         pct: total > 0 ? Math.min(100, (reviewed / total) * 100) : 0,
+        combined_pct: total > 0 ? Math.min(100, (combinedReviewed / total) * 100) : 0,
         actors,
         last_at: catLastAt.get(kat) || null,
       };
     })
     .sort((a, b) => {
-      if ((b.reviewed > 0) !== (a.reviewed > 0)) return b.reviewed > 0 ? 1 : -1;
+      if ((b.combined_reviewed > 0) !== (a.combined_reviewed > 0)) return b.combined_reviewed > 0 ? 1 : -1;
+      if (b.combined_reviewed !== a.combined_reviewed) return b.combined_reviewed - a.combined_reviewed;
       if (b.reviewed !== a.reviewed) return b.reviewed - a.reviewed;
       return a.kategori.localeCompare(b.kategori);
     });
+
+  const combinedKbliReviewed = activeKbliReviewed + excelKbliReviewed;
 
   return {
     overview: {
@@ -277,7 +291,10 @@ export function buildProgressMonitor({
       active_actors_today: actorList.filter((a) => a.active_today).length,
       kbli_total: totalKbliRecords,
       kbli_reviewed: activeKbliReviewed,
+      kbli_excel_reviewed: excelKbliReviewed,
+      kbli_combined_reviewed: combinedKbliReviewed,
       kbli_pct: totalKbliRecords > 0 ? (activeKbliReviewed / totalKbliRecords) * 100 : 0,
+      kbli_combined_pct: totalKbliRecords > 0 ? Math.min(100, (combinedKbliReviewed / totalKbliRecords) * 100) : 0,
       konfirmasi_total: (konfirmasiDrafts || []).length,
       ipas_drafts_total: (ipasDrafts || []).length,
       ipas_uploads_total: (ipasResultFiles || []).length,

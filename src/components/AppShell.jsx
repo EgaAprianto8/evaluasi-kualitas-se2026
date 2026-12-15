@@ -75,7 +75,7 @@ export default function AppShell({ children }) {
       }).length;
 
   const badgeText = (key) => {
-    if (!summary) return null;
+    if (!summary || loading) return null;
     if (key === "kbli") return `${kbliReviewed}/${kbliTotal}`;
     if (key === "ntb") return `${ntbCount}`;
     if (key === "ipas") return ipasCount > 0 ? `${ipasCount}` : null;

@@ -85,10 +85,14 @@ export function buildEmptyInputsMeta() {
   );
 }
 
+export function isKbliExcelVerified(rec) {
+  return Boolean(rec?.kbli_final_excel || (rec?.status_excel && rec.status_excel !== "Belum Verifikasi"));
+}
+
 export function computeVerifiedKbliKeys(parsedKbli) {
   const verifiedSet = new Set();
   for (const r of parsedKbli?.records || []) {
-    if (r?.kbli_final_excel || (r?.status_excel && r.status_excel !== "Belum Verifikasi")) {
+    if (isKbliExcelVerified(r)) {
       if (r.row_key) verifiedSet.add(r.row_key);
     }
   }
@@ -238,7 +242,7 @@ export function countKbliReviewTabs(records = [], currentActor = "") {
     counts.ALL += 1;
     const dec = r?.decision;
     if (!dec) {
-      counts.PENDING += 1;
+      if (!isKbliExcelVerified(r)) counts.PENDING += 1;
       continue;
     }
     counts.REVIEWED += 1;
@@ -257,7 +261,7 @@ export function countKbliReviewTabs(records = [], currentActor = "") {
 function matchesKbliReviewTab(r, reviewStatus, currentActor) {
   if (!reviewStatus) return true;
   const dec = r?.decision;
-  if (reviewStatus === "PENDING") return !dec;
+  if (reviewStatus === "PENDING") return !dec && !isKbliExcelVerified(r);
   if (reviewStatus === "REVIEWED") return Boolean(dec);
   if (reviewStatus === "MY_REVIEWED") {
     return Boolean(dec && !isOwnedByOtherActor(dec.updated_by_name, currentActor));

@@ -26,6 +26,7 @@ import { buildEkstrimVariableDeskripsi, getChangedSuggestionVars } from "@/lib/e
 import Badge from "@/components/Badge";
 import FormattedNumberInput from "@/components/FormattedNumberInput";
 import IpasRequestModal from "@/components/IpasRequestModal";
+import { TableRowsSkeleton } from "@/components/LoadingSkeleton";
 import Modal from "@/components/Modal";
 import TablePagination from "@/components/TablePagination";
 
@@ -314,6 +315,7 @@ function RatioSummaryGrid({ audit, upahVal = 0 }) {
 export default function NtbEkstrimPage() {
   const {
     summary,
+    loading,
     addIpasDraft,
     addIpasDraftsBatch,
     runEkstrimSimulation,
@@ -1004,6 +1006,9 @@ export default function NtbEkstrimPage() {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {allNtbItems.length === 0 ? (
+                    loading ? (
+                      <TableRowsSkeleton cols={6} rows={6} />
+                    ) : (
                     <tr>
                       <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
                         <div>Belum ada file Tabulasi NTB per KBLI yang dimuat.</div>
@@ -1030,6 +1035,7 @@ export default function NtbEkstrimPage() {
                         </div>
                       </td>
                     </tr>
+                    )
                   ) : ntbItems.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="px-4 py-10 text-center text-slate-500">

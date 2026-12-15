@@ -718,6 +718,7 @@ export async function upsertSourceFile({
   sha256,
   parsed,
   actorName,
+  repairedUuidCount = 0,
 }) {
   await ensureDbSchema();
   const actor = normalizeActorName(actorName);
@@ -781,12 +782,17 @@ export async function upsertSourceFile({
       }
     }
 
+    const repairedCount =
+      slot === "kbli"
+        ? Math.max(Number(repairedUuidCount || 0), Number(parsed?.summary?.repaired_uuid_count || 0))
+        : 0;
     const totalCleaned = removedKbli + removedKonfirmasi;
+    const summaryParts = [`${rowCount} baris`];
+    if (repairedCount > 0) summaryParts.push(`${repairedCount} ID penugasan dipulihkan`);
+    if (totalCleaned > 0) summaryParts.push(`${totalCleaned} item selaras Excel dibersihkan`);
     const deltaSummary = sameHash
       ? `File identik dengan versi sebelumnya (${rowCount} baris)`
-      : totalCleaned > 0
-        ? `Diperbarui (${rowCount} baris, ${totalCleaned} item selesai dibersihkan)`
-        : `Diperbarui (${rowCount} baris)`;
+      : `Diperbarui (${summaryParts.join(", ")})`;
 
     const statusRes = await client.query(
       `INSERT INTO source_sync_status (

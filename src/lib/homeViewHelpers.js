@@ -46,12 +46,18 @@ export function buildHomeTeamProgress({
   const totalKbli =
     kbliTotalOverride !== null ? Number(kbliTotalOverride || 0) : Number(monitor.overview?.kbli_total || 0);
   const checkedKbli = Number(monitor.overview?.kbli_reviewed || 0);
+  const excelKbli = Number(monitor.overview?.kbli_excel_reviewed || 0);
+  const combinedCheckedKbli = checkedKbli + excelKbli;
   const pct = totalKbli > 0 ? Math.min(100, Math.round((checkedKbli / totalKbli) * 1000) / 10) : 0;
+  const combinedPct = totalKbli > 0 ? Math.min(100, Math.round((combinedCheckedKbli / totalKbli) * 1000) / 10) : 0;
 
   return {
     checkedKbli,
+    excelKbli,
+    combinedCheckedKbli,
     totalKbli,
     pct,
+    combinedPct,
     operators,
   };
 }

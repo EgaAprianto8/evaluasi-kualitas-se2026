@@ -25,13 +25,18 @@ import {
 } from "@/lib/exportBatchUtils";
 import { normalizeCategory, normalizeKbli, routeKbliToPjkSheet } from "@/lib/engines/common";
 import { formatKbliKonfirmasiDeskripsi } from "@/lib/engines/kbliMaster";
-import { exportVerifiedKbliBuffer, KBLI_ENGINE_VERSION, parseKbliWorkbook } from "@/lib/engines/kbliEngine";
+import {
+  exportVerifiedKbliBuffer,
+  KBLI_ENGINE_VERSION,
+  parseKbliWorkbook,
+  repairKbliWorkbookBufferIfNeeded,
+} from "@/lib/engines/kbliEngine";
 import {
   exportKonfirmasiBuffer,
   parseKonfirmasiWorkbook,
   validateKonfirmasiDraft,
 } from "@/lib/engines/konfirmasiEngine";
-import { exportIpasBuffer, parseIpasWorkbook } from "@/lib/engines/ipasEngine";
+import { exportIpasBuffer, IPAS_ENGINE_VERSION, parseIpasWorkbook } from "@/lib/engines/ipasEngine";
 import { parseDashboardWorkbook } from "@/lib/engines/dashboardEngine";
 import {
   auditBusinessMetrics,
@@ -125,6 +130,7 @@ export function SessionProvider({ children }) {
 
   const fileBuffersRef = useRef({});
   const lastRefreshAtRef = useRef(0);
+  const hasHydratedRef = useRef(false);
   const [inputMeta, setInputMeta] = useState(buildEmptyInputsMeta);
   const [loading, setLoading] = useState(true);
   const [lastSavedAt, setLastSavedAt] = useState(null);
@@ -326,15 +332,22 @@ export function SessionProvider({ children }) {
         setEkstrimData(EMPTY_EKSTRIM);
       }
       setKonfirmasiData(ds.konfirmasi || EMPTY_KONFIRMASI);
-      setIpasData(ds.ipas || EMPTY_IPAS);
+      const hasFreshIpas = ds.ipas?.summary?.engine_version === IPAS_ENGINE_VERSION;
+      if (ds.ipas && hasFreshIpas) {
+        setIpasData(ds.ipas);
+      } else if (!nextMeta.ipas?.exists) {
+        setIpasData(EMPTY_IPAS);
+      }
       setDashboardTables(ds.dashboard ? [ds.dashboard] : []);
 
       const savedFiles = await loadAllInputFilesIdb();
 
-      // Hydrate heavy/stale datasets (e.g., kbli, ntb, or old-engine ekstrim) using SHA-256 IndexedDB cache
+      // Hydrate heavy/stale datasets (e.g., kbli, ntb, or old-engine ekstrim/ipas) using SHA-256 IndexedDB cache
       // or raw binary .xlsx download (/api/sync/source/[slot]) so zero re-upload is needed after deploys.
       const omittedRemoteSlots = Object.keys(nextMeta).filter(
-        (kind) => nextMeta[kind]?.exists && (!ds[kind] || (kind === "ekstrim" && !hasFreshEkstrim))
+        (kind) =>
+          nextMeta[kind]?.exists &&
+          (!ds[kind] || (kind === "ekstrim" && !hasFreshEkstrim) || (kind === "ipas" && !hasFreshIpas))
       );
       await Promise.all(
         omittedRemoteSlots.map(async (kind) => {
@@ -357,7 +370,9 @@ export function SessionProvider({ children }) {
                     )
                   : kind === "ekstrim"
                     ? Boolean(cached.parsed?.summary?.engine_version === EKSTRIM_ENGINE_VERSION)
-                    : true;
+                    : kind === "ipas"
+                      ? Boolean(cached.parsed?.summary?.engine_version === IPAS_ENGINE_VERSION)
+                      : true;
             if (cached.parsed && hasFreshSchema) {
               applyParsedDataset(kind, cached.parsed);
             } else {
@@ -477,16 +492,19 @@ export function SessionProvider({ children }) {
 
   useEffect(() => {
     if (pathname === "/login") {
+      hasHydratedRef.current = false;
       setLoading(false);
       return;
     }
     let cancelled = false;
+    if (!hasHydratedRef.current) setLoading(true);
     (async () => {
       try {
         const data = await apiJson("/api/sync/state", { method: "GET" });
         if (!cancelled) {
           await hydrateFromNeonPayload(data, { mergeLocalIdbFiles: true });
           lastRefreshAtRef.current = Date.now();
+          hasHydratedRef.current = true;
         }
       } catch (err) {
         if (!cancelled) {
@@ -512,7 +530,10 @@ export function SessionProvider({ children }) {
           }
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          hasHydratedRef.current = true;
+          setLoading(false);
+        }
       }
     })();
     return () => {
@@ -605,6 +626,8 @@ export function SessionProvider({ children }) {
   const loadFilesIntoSession = useCallback(
     async (entries) => {
       let loadedCount = 0;
+      let totalRepairedUuids = 0;
+      let totalAlignedExcel = 0;
       let parsedKbli = null;
       let parsedKonf = null;
       const updates = {};
@@ -616,7 +639,7 @@ export function SessionProvider({ children }) {
       try {
         for (const { kind, file } of entries) {
           if (!kind || !file) continue;
-          const buf = await file.arrayBuffer();
+          let buf = await file.arrayBuffer();
           const uploaded = await uploadSlotToNeon({
             kind,
             file,
@@ -624,6 +647,13 @@ export function SessionProvider({ children }) {
             name: file.name,
             lastModified: file.lastModified,
           });
+          const repairedCount = Number(uploaded.repaired_uuid_count || 0);
+          totalRepairedUuids += repairedCount;
+          totalAlignedExcel += Number(uploaded.removed_kbli || 0) + Number(uploaded.removed_konfirmasi || 0);
+          if (kind === "kbli" && repairedCount > 0) {
+            const repaired = await repairKbliWorkbookBufferIfNeeded(buf);
+            if (repaired.buffer) buf = repaired.buffer;
+          }
           const parsed = uploaded.parsed || (await parseSingleSlot(kind, buf, file.name));
           if (uploaded.parsed) applyParsedDataset(kind, uploaded.parsed);
           if (kind === "kbli") parsedKbli = parsed;
@@ -650,7 +680,12 @@ export function SessionProvider({ children }) {
             deltaSummary: st?.delta_summary,
           };
           if (st) syncedStatuses[kind] = st;
-          recordLocalLog("source_sync", `Upload ${kind.toUpperCase()}: ${file.name}`, st?.synced_at, actor);
+          recordLocalLog(
+            "source_sync",
+            st?.delta_summary ? `Upload ${kind.toUpperCase()}: ${file.name} (${st.delta_summary})` : `Upload ${kind.toUpperCase()}: ${file.name}`,
+            st?.synced_at,
+            actor
+          );
           loadedCount += 1;
         }
 
@@ -672,7 +707,7 @@ export function SessionProvider({ children }) {
         } else {
           setDbStatus((prev) => ({ ...prev, syncing: false }));
         }
-        return loadedCount;
+        return { count: loadedCount, repairedUuids: totalRepairedUuids, alignedExcel: totalAlignedExcel };
       } catch (err) {
         setDbStatus((prev) => ({ ...prev, syncing: false, syncError: err?.message || "" }));
         throw err;
@@ -684,13 +719,17 @@ export function SessionProvider({ children }) {
   const executeSlotUpload = useCallback(
     async (items, isSingle = false) => {
       try {
-        const n = await loadFilesIntoSession(items);
+        const res = await loadFilesIntoSession(items);
+        const notes = [];
+        if (res.repairedUuids > 0) notes.push(`${res.repairedUuids} ID penugasan rusak otomatis diperbaiki`);
+        if (res.alignedExcel > 0) notes.push(`${res.alignedExcel} isian diselaraskan dengan Excel terbaru`);
+        const suffix = notes.length > 0 ? ` (${notes.join(" · ")})` : "";
         if (isSingle && items[0]) {
-          toast.success(`${INPUT_SLOT_LABELS[items[0].kind] || items[0].kind} disimpan ke database: ${items[0].file.name}`);
+          toast.success(`${INPUT_SLOT_LABELS[items[0].kind] || items[0].kind} disimpan: ${items[0].file.name}${suffix}`);
         } else {
-          toast.success(`${n} file Excel disimpan ke database tim.`);
+          toast.success(`${res.count} file Excel disimpan ke penyimpanan tim${suffix}.`);
         }
-        return n;
+        return res.count;
       } catch (err) {
         toast.error(err.message || "Gagal memuat file Excel.");
         return 0;

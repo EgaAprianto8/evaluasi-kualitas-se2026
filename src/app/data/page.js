@@ -23,6 +23,7 @@ import { useSession } from "@/context/SessionContext";
 import { INPUT_SLOT_LABELS, INPUT_UPLOAD_GUIDE, SE2026_SOURCE_URL } from "@/lib/engines/constants";
 import { fmtRelativeAge, fmtRp, fmtWib, getFileFreshness, STALE_FILE_THRESHOLD_DAYS } from "@/lib/formatters";
 import Badge from "@/components/Badge";
+import { PanelSkeleton, SourceFileCardSkeleton } from "@/components/LoadingSkeleton";
 
 const DATA_TABS = [
   { key: "file", label: "File Sumber", icon: FolderOpen },
@@ -210,7 +211,7 @@ function DataPageContent() {
             >
               <Icon className="h-3.5 w-3.5" />
               <span>{t.label}</span>
-              {t.key === "file" && attentionSlots.length > 0 && (
+              {!loading && t.key === "file" && attentionSlots.length > 0 && (
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
                     active ? "bg-amber-400 text-slate-950" : "bg-amber-100 text-amber-800"
@@ -264,8 +265,15 @@ function DataPageContent() {
               </div>
             )}
 
-            {/* 6 Kartu File Sumber Ringkas (lencana hanya bila usang/belum ada; detail lengkap di tooltip) */}
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            {/* 6 Kartu File Sumber Ringkas (atau skeleton saat menghubungkan database) */}
+            {loading ? (
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                {INPUT_UPLOAD_GUIDE.map((guide) => (
+                  <SourceFileCardSkeleton key={guide.key} />
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
               {slotStatuses.map(({ guide, info, st, lastUpdated, freshness }) => {
                 const uploader = info.syncedByName || st.synced_by_name;
                 const modFile = info.lastModified || st.file_last_modified;
@@ -346,11 +354,15 @@ function DataPageContent() {
                   </div>
                 );
               })}
-            </div>
+              </div>
+            )}
           </section>
 
           {/* Bagian Cadangan Snapshot JSON & Pulihkan dari Cadangan */}
-          <section id="cadangan" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5">
+          {loading ? (
+            <PanelSkeleton rows={2} />
+          ) : (
+            <section id="cadangan" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
@@ -408,14 +420,19 @@ function DataPageContent() {
                 </label>
               </div>
             </div>
-          </section>
+            </section>
+          )}
         </div>
       )}
 
       {/* TAB 2: MONITORING SEBARAN USAHA */}
       {activeTab === "sebaran" && (
         <section className="rounded-2xl border border-slate-200 bg-white p-5">
-          {(() => {
+          {loading ? (
+            <PanelSkeleton rows={5} />
+          ) : (
+            <>
+              {(() => {
             const dashInfo = inputsMap.dashboard || {};
             const dashSt = sourceStatusMap.dashboard || {};
             const dashUpdated = dashInfo.syncedAt || dashSt.synced_at || null;
@@ -658,6 +675,8 @@ function DataPageContent() {
                 );
               })}
             </div>
+          )}
+            </>
           )}
         </section>
       )}
