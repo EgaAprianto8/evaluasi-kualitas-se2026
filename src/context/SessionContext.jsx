@@ -131,6 +131,7 @@ export function SessionProvider({ children }) {
   const fileBuffersRef = useRef({});
   const lastRefreshAtRef = useRef(0);
   const hasHydratedRef = useRef(false);
+  const actorPromptDismissedRef = useRef(false);
   const [inputMeta, setInputMeta] = useState(buildEmptyInputsMeta);
   const [loading, setLoading] = useState(true);
   const [lastSavedAt, setLastSavedAt] = useState(null);
@@ -171,7 +172,14 @@ export function SessionProvider({ children }) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewData, setPreviewData] = useState(null);
   const [guideOpen, setGuideOpen] = useState(false);
-  const [actorModalOpen, setActorModalOpen] = useState(false);
+  const [actorModalOpen, setActorModalOpenState] = useState(false);
+  const setActorModalOpen = useCallback((nextVal) => {
+    setActorModalOpenState((prev) => {
+      const resolved = typeof nextVal === "function" ? nextVal(prev) : Boolean(nextVal);
+      actorPromptDismissedRef.current = !resolved;
+      return resolved;
+    });
+  }, []);
   const [exportWorkflow, setExportWorkflow] = useState(null);
   const [pendingFileAction, setPendingFileAction] = useState(null);
   const [pendingFileBusy, setPendingFileBusy] = useState(false);
@@ -198,7 +206,8 @@ export function SessionProvider({ children }) {
     });
     setTeamActors(res.team_actors || []);
     setActorName(res.current_actor || res.actor || cleaned);
-    setActorModalOpen(false);
+    actorPromptDismissedRef.current = false;
+    setActorModalOpenState(false);
     return res.actor || cleaned;
   }, []);
 
@@ -211,7 +220,8 @@ export function SessionProvider({ children }) {
     });
     setTeamActors(res.team_actors || []);
     setActorName(res.current_actor || res.actor || cleaned);
-    setActorModalOpen(false);
+    actorPromptDismissedRef.current = false;
+    setActorModalOpenState(false);
     return res.actor || cleaned;
   }, []);
 
@@ -224,7 +234,10 @@ export function SessionProvider({ children }) {
     setTeamActors(res.team_actors || []);
     const nextCurrent = res.current_actor || "";
     setActorName(nextCurrent);
-    if (!nextCurrent) setActorModalOpen(true);
+    if (!nextCurrent) {
+      actorPromptDismissedRef.current = false;
+      setActorModalOpenState(true);
+    }
   }, []);
 
   const renameTeamActor = useCallback(async (oldName, newName) => {
@@ -427,10 +440,11 @@ export function SessionProvider({ children }) {
       setTeamActors(data.team_actors || []);
       const resolvedActor = String(data.current_actor || "").trim();
       setActorName(resolvedActor);
-      if (!resolvedActor && pathname !== "/login") {
-        setActorModalOpen(true);
+      if (!resolvedActor && pathname !== "/login" && !actorPromptDismissedRef.current) {
+        setActorModalOpenState(true);
       } else if (resolvedActor) {
-        setActorModalOpen(false);
+        actorPromptDismissedRef.current = false;
+        setActorModalOpenState(false);
       }
       setIpasResultFiles(data.ipas_result_files || []);
       setKbliDecisions(data.kbli_decisions || {});
@@ -2141,6 +2155,8 @@ export function SessionProvider({ children }) {
   }, [pendingFileBusy]);
 
   const logout = useCallback(async () => {
+    actorPromptDismissedRef.current = false;
+    setActorModalOpenState(false);
     setActorName("");
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     router.replace("/login");

@@ -192,7 +192,9 @@ export function ActorSelectModal() {
   const [renamingActor, setRenamingActor] = useState("");
   const [renameInput, setRenameInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const canDismiss = Boolean(actorName);
+  const handleClose = () => {
+    if (!busy) setActorModalOpen(false);
+  };
 
   useEffect(() => {
     if (actorModalOpen) {
@@ -312,16 +314,26 @@ export function ActorSelectModal() {
         </div>
       </form>
 
-      {!canDismiss && (
-        <div className="flex items-center justify-between border-t border-slate-200/70 pt-2.5 text-[11px] text-slate-500">
-          <span>Akses halaman dibuka setelah memilih pemegang akun.</span>
-          <button
-            type="button"
-            onClick={logout}
-            className="font-medium text-slate-600 underline hover:text-rose-600"
-          >
-            Keluar Akun
-          </button>
+      {!actorName && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2.5 text-[11px] text-slate-500">
+          <span>Pilih nama agar pekerjaan tersimpan. Bisa ditutup dulu untuk melihat data.</span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleClose}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100"
+            >
+              Tutup
+            </button>
+            <button
+              type="button"
+              onClick={logout}
+              className="font-medium text-slate-600 underline hover:text-rose-600"
+            >
+              Keluar Akun
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -330,10 +342,8 @@ export function ActorSelectModal() {
   return (
     <Modal
       open={actorModalOpen}
-      dismissible={canDismiss}
-      onClose={() => {
-        if (canDismiss) setActorModalOpen(false);
-      }}
+      dismissible={!busy}
+      onClose={handleClose}
       title="Pilih Pemegang Akun"
       subtitle="Pilih nama Anda dari daftar tim atau tambahkan pemegang akun baru untuk melanjutkan."
       maxWidth="max-w-lg"

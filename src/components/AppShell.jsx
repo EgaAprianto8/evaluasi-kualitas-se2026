@@ -92,11 +92,11 @@ export default function AppShell({ children }) {
         ? "Database Tim Aktif"
         : "Koneksi DB Terputus";
 
-  const isActorBlocked = !loading && db.connected && !actorName;
+  const needsActorSelection = !loading && db.connected && !actorName;
 
   return (
     <div className="min-h-screen">
-      <div className={isActorBlocked ? "pointer-events-none select-none blur-[2px] transition" : ""}>
+      <div>
       {/* Backdrop overlay when vertical sidebar drawer is opened on narrow screens */}
       {mobileSidebarOpen && (
         <div
@@ -309,7 +309,23 @@ export default function AppShell({ children }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 p-5">{children}</main>
+        <main className="mx-auto w-full max-w-6xl flex-1 p-5">
+          {needsActorSelection && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-900">
+              <span>
+                Mode lihat saja: pilih atau tambahkan nama pemegang akun sebelum menyimpan perubahan.
+              </span>
+              <button
+                type="button"
+                onClick={() => setActorModalOpen(true)}
+                className="shrink-0 rounded-lg bg-orange-600 px-3 py-1 font-semibold text-white transition hover:bg-orange-700"
+              >
+                Pilih / Tambah Nama
+              </button>
+            </div>
+          )}
+          {children}
+        </main>
       </div>
       </div>
 
